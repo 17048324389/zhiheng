@@ -50,10 +50,13 @@ def normalize(raw):
     if DEMO: require(address in SAMPLES,'演示库仅支持下方三个示例邮箱')
     return address
 
+def teacher_emails():
+    return {e.strip().lower() for e in os.getenv('TEACHER_EMAILS','').split(',') if e.strip()}
+
 def role_of(email):
     if DEMO: return SAMPLES.get(email,'student')
     if email==ADMIN_ID:return 'admin'
-    if email in [e.strip().lower() for e in os.getenv('TEACHER_EMAILS','').split(',')]:
+    if email in teacher_emails():
         return 'teacher'
     return 'student'
 
@@ -67,10 +70,11 @@ def send_code(email):
     require(sender and key,'请先在电脑 .env 配置 QQ_EMAIL 和 QQ_SMTP_CODE，重启服务后再试')
     now=time.time()
     with lock:
-        recent[:]=[t for t in recent if t>now-3600]
+        # 验证成功会删除 pending，发送间隔仍按最近一小时的记录计算。
+        recent[:]=[(addr,t) for addr,t in recent if t>now-3600]
         require(len(recent)<60,'验证码发送已达每小时上限')
-        require(now-pending.get(email,('',0,0))[1]>=60,'请在 60 秒后重新获取')
-        recent.append(now)
+        require(not any(addr==email and now-t<60 for addr,t in recent),'请在 60 秒后重新获取')
+        recent.append((email,now))
         pending[email]=(code,now,0)
     msg=EmailMessage()
     msg['From']=sender
@@ -81,9 +85,21 @@ def send_code(email):
         with smtplib.SMTP_SSL('smtp.qq.com',465,context=ssl.create_default_context(),timeout=15) as s:
             s.login(sender,key)
             s.send_message(msg)
-    except Exception:
-        with lock: pending.pop(email,None)
-        raise ValueError('发送失败，请检查 QQ 邮箱 SMTP 开关、授权码及网络') from None
+    except Exception as exc:
+        with lock:
+            if pending.get(email,(None,None))[1]==now:
+                pending.pop(email,None)
+            # 失败允许重试，但仍计入全服务每小时的尝试上限。
+            recent[:]=[(None,t) if (addr,t)==(email,now) else (addr,t) for addr,t in recent]
+        if isinstance(exc,smtplib.SMTPAuthenticationError):
+            reason='QQ 邮箱认证失败，请检查 SMTP 开关、发件邮箱和授权码'
+        elif isinstance(exc,smtplib.SMTPRecipientsRefused):
+            reason='收件地址被拒绝，请核对校园邮箱'
+        elif isinstance(exc,TimeoutError):
+            reason='连接 QQ 邮箱超时，请检查网络后重试'
+        else:
+            reason='发送失败，请检查 QQ 邮箱 SMTP 服务和网络'
+        raise ValueError(reason) from None
     return {}
 
 def verify(email,entered):
