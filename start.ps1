@@ -30,13 +30,24 @@ if(!$python){
         $bundle=Join-Path $PSScriptRoot '.runtime\python.zip'
         $ProgressPreference='SilentlyContinue'
         [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip' -OutFile $bundle -TimeoutSec 100
+        $client=[Net.WebClient]::new()
+        try{$client.DownloadFile('https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip',$bundle)}
+        finally{$client.Dispose()}
     }
-    if((Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash -ne '4ACBED6DD1C744B0376E3B1CF57CE906F9DC9E95E68824584C8099A63025A3C3'){
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{$digest=[BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($bundle))).Replace('-','')}
+    finally{$sha.Dispose()}
+    if($digest -ne '4ACBED6DD1C744B0376E3B1CF57CE906F9DC9E95E68824584C8099A63025A3C3'){
         throw '运行环境压缩包校验失败，请重新下载项目。'
     }
-    Expand-Archive -LiteralPath $bundle -DestinationPath $runtime -Force
-    Set-Content -LiteralPath (Join-Path $runtime 'python312._pth') -Encoding Ascii -Value @('python312.zip','.','..\..')
+    [void][Reflection.Assembly]::LoadWithPartialName('System.IO.Compression.FileSystem')
+    $archive=[IO.Compression.ZipFile]::OpenRead($bundle)
+    try{
+        foreach($entry in $archive.Entries){
+            if($entry.Name){[IO.Compression.ZipFileExtensions]::ExtractToFile($entry,(Join-Path $runtime $entry.Name),$true)}
+        }
+    }finally{$archive.Dispose()}
+    [IO.File]::WriteAllLines((Join-Path $runtime 'python312._pth'),[string[]]@('python312.zip','.','..\..'),[Text.Encoding]::ASCII)
     if(!(Test-ZhihengPython $portable)){throw '便携 Python 无法启动，请安装 Windows x64 版 Python 3.12。'}
     $python=$portable
 }
