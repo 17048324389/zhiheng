@@ -1,0 +1,297 @@
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from contextlib import closing
+from http.cookies import SimpleCookie
+import sqlite3, json, os, secrets, time, webbrowser, sys, io, csv
+from urllib.request import urlopen
+
+ROOT=Path(__file__).resolve().parent
+if '--demo' in sys.argv: os.environ['ZH_MODE']='demo'
+if (ROOT/'.env').exists() and os.getenv('ZH_MODE')!='demo':
+    for line in (ROOT/'.env').read_text('utf-8-sig').splitlines():
+        if '=' in line and not line.startswith('#'):
+            k,v=line.split('=',1)
+            os.environ.setdefault(k.strip(),v.strip())
+import agents, learning, identity
+from identity import DEMO, SUFFIX, require
+from bank import QUESTIONS
+
+if DEMO:
+    for k in ('CHAT_KEY','ARK_KEY','AVATAR_KEY'):os.environ.pop(k,None)
+DB=os.getenv('EXAM_DB',str(ROOT/('zh-demo.db' if DEMO else 'zh-school.db')))
+PORT=int(os.getenv('EXAM_PORT','8765'))
+CLASSES=list(dict.fromkeys(s.strip() for s in os.getenv('CLASS_NAMES','软件工程一班,软件工程二班').split(',') if s.strip())) or ['默认班']
+sessions={}
+dump=lambda obj:json.dumps(obj,ensure_ascii=False)
+TEMPLATE=['知识点','题干','选项A','选项B','选项C','选项D','正确答案','解析']
+
+def seed(db):
+    # 演示数据完全独立，首个学生留有三个不同的错题知识点。
+    for role,name in [('student','林小满'),('teacher','陈老师'),('admin','周管理员')]:
+        db.execute('INSERT INTO people(email,role,name,grade) VALUES(?,?,?,?)',(role+SUFFIX,role,name,CLASSES[0] if role=='student' else ''))
+    for n in range(1,24):
+        db.execute("INSERT INTO people(email,role,name,grade) VALUES(?,'student',?,?)",(f'demo{n}'+SUFFIX,f'同学 {n:02}',CLASSES[0]))
+    for i,(title,qs,start) in enumerate([('移动开发 · 阶段测验',QUESTIONS,0),('布局与交互小测',QUESTIONS[3:6],0),
+          ('Android 开发基础',QUESTIONS[:5],0),('Android 综合模拟考试',QUESTIONS,int(time.time())+86400)]):
+        db.execute('INSERT INTO papers(title,qs,owner,grade,start) VALUES(?,?,?,?,?)',(title,dump(qs),'teacher'+SUFFIX,CLASSES[0],start))
+    for n in range(22):
+        user=('student' if not n else f'demo{n}')+SUFFIX
+        mistakes=3 if n==0 else [0,1,1,2,3,4,5][n%7]
+        ans=[(q['answer']+int((j+n*3)%8<mistakes))%4 for j,q in enumerate(QUESTIONS)]
+        db.execute('INSERT INTO results(paper,user,answers,score) VALUES(1,?,?,?)',(user,dump(ans),round((8-mistakes)*100/8)))
+    db.execute("INSERT INTO posts(author,message) VALUES(?,?)",('student'+SUFFIX,'希望考试结束后可以按知识点重做错题。'))
+
+def init():
+    with closing(sqlite3.connect(DB)) as db, db:
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS people(email TEXT PRIMARY KEY,role TEXT,name TEXT,grade TEXT,enabled INTEGER DEFAULT 1);
+        CREATE TABLE IF NOT EXISTS papers(id INTEGER PRIMARY KEY,title TEXT,qs TEXT,owner TEXT,grade TEXT,start INTEGER,active INTEGER DEFAULT 1);
+        CREATE TABLE IF NOT EXISTS results(paper INTEGER,user TEXT,answers TEXT,score INTEGER,stamp TEXT DEFAULT(datetime('now','localtime')),PRIMARY KEY(paper,user));
+        CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY,author TEXT,message TEXT,stamp TEXT DEFAULT(datetime('now','localtime')),reply TEXT,replytime TEXT);
+        CREATE TABLE IF NOT EXISTS practice(user TEXT,tag TEXT,attempts INTEGER,correct INTEGER,PRIMARY KEY(user,tag));
+        CREATE TABLE IF NOT EXISTS resources(user TEXT,tag TEXT,lesson TEXT,task TEXT,PRIMARY KEY(user,tag));
+        """)
+        if DEMO and not db.execute('SELECT COUNT(*) FROM people').fetchone()[0]:seed(db)
+        if not DEMO:
+            for email,role in db.execute('SELECT email,role FROM people').fetchall():
+                new=identity.role_of(email)
+                if new!=role:db.execute('UPDATE people SET role=?, grade=? WHERE email=?',(new,'' if new!='student' else '待分班',email))
+
+def parse_csv(text):
+    rows=csv.reader(io.StringIO(text.lstrip('\ufeff')),strict=True)
+    require(next(rows,[])==TEMPLATE,'请使用下载的 UTF-8 CSV 模板，保留首行列名和顺序')
+    qs=[]
+    for n,row in enumerate(rows,2):
+        if not any(row):continue
+        row=[v.strip() for v in row]
+        require(len(row)==8 and row[6].upper() in list('ABCD'),f'第 {n} 行需有 8 列且正确答案应为 A 至 D')
+        q=dict(tag=row[0],title=row[1],options=row[2:6],answer='ABCD'.index(row[6].upper()),why=row[7])
+        try:agents.check([q])
+        except ValueError as e:raise ValueError(f'第 {n} 行：{e}') from None
+        qs.append(q)
+    return agents.check(qs)
+
+def history(sql,u):
+    return {r['tag']:dict(r) for r in sql('SELECT tag,attempts,correct FROM practice WHERE user=?',(u,))}
+
+def text_field(d,key,limit):
+    item=d.get(key)
+    require(isinstance(item,str) and 0<len(item.strip())<=limit,f'请输入 1 到 {limit} 字')
+    return item.strip()
+
+class Handler(BaseHTTPRequestHandler):
+    def reply(self,data,kind='application/json',code=200):
+        raw=data if isinstance(data,bytes) else dump(data).encode()
+        self.send_response(code)
+        if getattr(self,'cookie',None):
+            self.send_header('Set-Cookie','sid='+self.cookie+'; Path=/; HttpOnly; SameSite=Strict')
+        self.send_header('Content-Type',kind+'; charset=utf-8')
+        self.send_header('Cache-Control','no-store')
+        self.send_header('X-Content-Type-Options','nosniff')
+        self.send_header('Content-Length',str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        p=self.path.split('?')[0]
+        if p=='/template.csv':
+            out=io.StringIO()
+            writer=csv.writer(out)
+            writer.writerow(TEMPLATE)
+            q=QUESTIONS[0]
+            writer.writerow([q['tag'],q['title'],*q['options'],'ABCD'[q['answer']],q['why']])
+            return self.reply(out.getvalue().encode('utf-8-sig'),'text/csv')
+        if p=='/mode':return self.reply(dict(demo=DEMO))
+        if p in ('/','/app.js','/studio.js','/study.js','/motion.js','/style.css'):
+            file=ROOT/'web'/('index.html' if p=='/' else p[1:])
+            self.reply(file.read_bytes(),{'/':'text/html','/style.css':'text/css'}.get(p,'text/javascript'))
+        else:self.reply({},code=404)
+
+    def do_POST(self):
+        try:
+            require(self.headers.get('Host')==f'127.0.0.1:{PORT}' and self.headers.get_content_type()=='application/json')
+            size=int(self.headers['Content-Length'])
+            require(0<size<=500000,'请求大小异常')
+            data=json.loads(self.rfile.read(size))
+            require(isinstance(data,dict),'请求格式不正确')
+            with closing(sqlite3.connect(DB,timeout=12)) as db, db:
+                db.row_factory=sqlite3.Row
+                result=self.route(db,self.path[1:],data)
+            self.reply(result)
+        except (ValueError,sqlite3.IntegrityError,csv.Error) as e:
+            self.reply(dict(error=str(e) if type(e)==ValueError else '数据格式异常或已交卷，请检查后再试'),code=400)
+        except Exception as e:
+            print(type(e).__name__,flush=True)
+            self.reply(dict(error='请求失败，请检查模型配置、网络或数据格式'),code=502)
+
+    def route(self,db,op,d):
+        c=SimpleCookie(self.headers.get('Cookie',''))
+        sid=c['sid'].value if 'sid' in c else ''
+        sql=db.execute
+        if op=='logout':
+            sessions.pop(sid,None)
+            self.cookie='expired'
+            return {}
+        if op in ('code','login'):
+            email=identity.normalize(d.get('email'))
+            if op=='code':return identity.send_code(email)
+            identity.verify(email,d.get('code'))
+            role=identity.role_of(email)
+            name=str(d.get('name','')).strip()[:20] or email.split('@')[0][:20]
+            sql('INSERT OR IGNORE INTO people(email,role,name,grade) VALUES(?,?,?,?)',(email,role,name,'待分班' if role=='student' else ''))
+            require(sql('SELECT enabled FROM people WHERE email=?',(email,)).fetchone()[0],'账号已停用')
+            sessions.pop(sid,None)
+            self.cookie=secrets.token_urlsafe(32)
+            sessions[self.cookie]=email,time.time()+28800
+            return dict(user=email)
+        u,expiry=sessions.get(sid,('',0))
+        me=sql('SELECT * FROM people WHERE email=? AND enabled=1',(u,)).fetchone()
+        if expiry<time.time() or not me:return dict(login=True,demo=DEMO)
+        role=me['role']
+        student,teacher,admin=role=='student',role=='teacher',role=='admin'
+        now=int(time.time())
+        if op=='state':
+            papers=[]
+            for p in sql('SELECT * FROM papers ORDER BY id DESC'):
+                if teacher and p['owner']!=u:continue
+                r=sql('SELECT score,stamp FROM results WHERE paper=? AND user=?',(p['id'],u)).fetchone()
+                if student and not r and (p['grade']!=me['grade'] or not p['active']):continue
+                papers.append(dict(id=p['id'],title=p['title'],active=p['active'],start=p['start'],grade=p['grade'],
+                    count=len(json.loads(p['qs'])),result=dict(r) if r else None,
+                    submitted=0 if student else sql('SELECT COUNT(*) FROM results WHERE paper=?',(p['id'],)).fetchone()[0]))
+            return dict(user=u,role=role,name=me['name'],grade=me['grade'],classes=CLASSES,papers=papers,demo=DEMO,now=now,
+                models=dict(**agents.ready(),avatar=bool(os.getenv('AVATAR_URL') and os.getenv('AVATAR_KEY'))),
+                users=[dict(r) for r in sql('SELECT * FROM people ORDER BY rowid DESC')] if admin else [])
+        if op=='profile':
+            sql('UPDATE people SET name=? WHERE email=?',(text_field(d,'name',20),u))
+            return {}
+        if op=='wall':
+            return dict(posts=[dict(r) for r in sql('''SELECT a.id,a.message,a.stamp,a.reply,a.replytime,b.name,b.role
+                FROM posts a JOIN people b ON a.author=b.email ORDER BY a.id DESC''')])
+        if op=='post':
+            sql('INSERT INTO posts(author,message) VALUES(?,?)',(u,text_field(d,'message',500)))
+            return {}
+        if op=='reply':
+            require(admin)
+            require(sql("UPDATE posts SET reply=?,replytime=datetime('now','localtime') WHERE id=?",(text_field(d,'message',600),int(d['id']))).rowcount,'帖子不存在')
+            return {}
+        if op in ('toggle','assign'):
+            require(admin and u!=d['id'])
+            if op=='assign':
+                require(d['grade'] in CLASSES)
+                require(sql("UPDATE people SET grade=? WHERE email=? AND role='student'",(d['grade'],d['id'])).rowcount)
+            else:
+                require(sql("UPDATE people SET enabled=1-enabled WHERE email=? AND role!='admin'",(d['id'],)).rowcount)
+                for key,(who,_) in list(sessions.items()):
+                    if who==d['id']:sessions.pop(key,None)
+            return {}
+        if op in ('generate','audit','publish','import'):
+            require(teacher)
+            if op=='import':return dict(qs=parse_csv(d['csv']))
+            if op=='generate':
+                n=int(d['n'])
+                require(1<=n<=8,'请检查题量')
+                return dict(qs=agents.check(agents.generate(text_field(d,'topic',600),n)))
+            qs=agents.check(d['qs'])
+            if op=='audit':return dict(report=agents.audit(qs))
+            grade=d['grade']
+            start=int(d.get('start',0))
+            require(grade in CLASSES and 0<=start<4102444800,'班级或时间不正确')
+            title=text_field(d,'title',60)
+            row=sql('INSERT INTO papers(title,qs,owner,grade,start) VALUES(?,?,?,?,?)',(title,dump(qs),u,grade,start))
+            return dict(id=row.lastrowid)
+        if op in ('study','lesson','video','tutor','practice','record'):
+            require(student)
+            groups=learning.mistakes(sql,u)
+            tag=d.get('tag','')
+            if op=='study':
+                return dict(groups=[dict(tag=k,items=v) for k,v in groups.items()],history=history(sql,u))
+            if op=='tutor':return learning.tutor(text_field(d,'message',500),groups,tag)
+            if op=='practice':
+                return dict(qs=learning.practice(groups,tag,bool(d.get('ai')),history(sql,u)))
+            if op=='record':
+                require(1<=len(d['items'])<=300)
+                for a in d['items']:
+                    require(a['tag'] in groups and type(a['correct'])==bool)
+                    sql('''INSERT INTO practice VALUES(?,?,1,?) ON CONFLICT(user,tag)
+                        DO UPDATE SET attempts=attempts+1,correct=correct+excluded.correct''',(u,a['tag'],int(a['correct'])))
+                return {}
+            require(tag in groups,'该知识点暂无错题')
+            row=sql('SELECT * FROM resources WHERE user=? AND tag=?',(u,tag)).fetchone()
+            task=row['task'] if row else None
+            lesson=json.loads(row['lesson']) if row and row['lesson'] else learning.local_lesson(tag,groups[tag])
+            if op=='lesson':
+                if d.get('ai'):
+                    require(agents.ready()['chat'],'请先配置文本模型')
+                    lesson=learning.create_lesson(tag,groups[tag])
+                    sql('''INSERT INTO resources(user,tag,lesson) VALUES(?,?,?)
+                        ON CONFLICT(user,tag) DO UPDATE SET lesson=excluded.lesson''',(u,tag,dump(lesson)))
+                return dict(lesson=lesson,hasTask=bool(task))
+            if task:
+                status=agents.video('',task)
+                if status['status'] in ('failed','expired','cancelled','canceled'):
+                    sql('UPDATE resources SET task=NULL WHERE user=? AND tag=? AND task=?',(u,tag,task))
+                return status
+            require(d.get('confirmed') is True,'请确认生成视频')
+            sql('BEGIN IMMEDIATE')
+            require(not sql('SELECT task FROM resources WHERE user=? AND tag=? AND task IS NOT NULL',(u,tag)).fetchone(),'任务已经创建')
+            task=agents.video(lesson['script'])
+            sql('''INSERT INTO resources(user,tag,task) VALUES(?,?,?)
+                ON CONFLICT(user,tag) DO UPDATE SET task=excluded.task''',(u,tag,task))
+            return dict(status='submitted')
+        pid=int(d['id'])
+        p=sql('SELECT * FROM papers WHERE id=?',(pid,)).fetchone()
+        require(p,'试卷不存在')
+        require(student or admin or p['owner']==u)
+        if op=='switch':
+            require(not student)
+            sql('UPDATE papers SET active=1-active WHERE id=?',(pid,))
+            return {}
+        qs=json.loads(p['qs'])
+        if op=='analysis':
+            require(not student)
+            rows=[dict(r) for r in sql('''SELECT a.name,r.score,r.stamp,r.answers FROM people a
+                LEFT JOIN results r ON a.email=r.user AND r.paper=? WHERE
+                (a.grade=? AND a.role='student' AND a.enabled=1) OR r.score IS NOT NULL ORDER BY r.score DESC''',(pid,p['grade']))]
+            counts=[0]*len(qs)
+            for rec in rows:
+                ans=rec.pop('answers')
+                if ans:
+                    rec['answers']=json.loads(ans)
+                    for i,v in enumerate(rec['answers']):counts[i]+=int(v==qs[i]['answer'])
+            return dict(rows=rows,qs=qs,counts=counts)
+        r=sql('SELECT * FROM results WHERE paper=? AND user=?',(pid,u)).fetchone()
+        if student and not r:
+            require(p['grade']==me['grade'] and p['active'],'考试未开放')
+            require(p['start']<=now,'还没到开考时间')
+        if op=='paper':
+            if not student:return dict(qs=qs)
+            if not r:return dict(qs=[dict(title=q['title'],options=q['options']) for q in qs])
+            a=json.loads(r['answers'])
+            return dict(qs=qs,answers=a,score=r['score'],**agents.review(qs,a))
+        if op=='submit':
+            require(student and not r,'已交卷或无权提交')
+            a=d['answers']
+            require(isinstance(a,list) and len(a)==len(qs) and all(type(i)==int and i in range(4) for i in a),'请完成全部题目')
+            score=round(100*sum(q['answer']==v for q,v in zip(qs,a))/len(qs))
+            sql('INSERT INTO results(paper,user,answers,score) VALUES(?,?,?,?)',(pid,u,dump(a),score))
+            return {}
+        raise ValueError('功能不可用')
+
+if __name__=='__main__':
+    init()
+    url=f'http://127.0.0.1:{PORT}/'
+    try:
+        server=ThreadingHTTPServer(('127.0.0.1',PORT),Handler)
+    except OSError:
+        with urlopen(url+'mode',timeout=2) as r:
+            if json.load(r)['demo']!=DEMO:
+                sys.exit('Please stop the other mode first.')
+        if '--open' in sys.argv:webbrowser.open(url)
+        sys.exit()
+    print(url,'demo' if DEMO else 'school',flush=True)
+    if PORT==8765:
+        (ROOT/'build').mkdir(exist_ok=True)
+        (ROOT/'build/server.pid').write_text(str(os.getpid()))
+    if '--open' in sys.argv:webbrowser.open(url)
+    server.serve_forever()

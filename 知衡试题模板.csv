@@ -1,0 +1,2 @@
+﻿知识点,题干,选项A,选项B,选项C,选项D,正确答案,解析
+Activity 生命周期,当 Activity 首次创建时，系统会先调用哪个方法？,onResume(),onCreate(),onPause(),onStop(),B,onCreate() 负责首次初始化和加载布局。之后才进入 onStart() 和 onResume()。

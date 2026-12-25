@@ -1,0 +1,73 @@
+"""错题归类、按知识点编排讲义与图谱、个性化练习。"""
+import json
+import agents
+from identity import require
+from bank import QUESTIONS
+
+def mistakes(sql,user):
+    groups={}
+    for row in sql('''SELECT p.id,p.title,p.qs,r.answers FROM results r
+            JOIN papers p ON r.paper=p.id WHERE r.user=? ORDER BY r.rowid DESC''',(user,)):
+        for i,(q,a) in enumerate(zip(json.loads(row['qs']),json.loads(row['answers']))):
+            if q['answer']==a: continue
+            tag=q['tag'].strip()
+            groups.setdefault(tag,[]).append(dict(paper=row['id'],exam=row['title'],number=i+1,q=q,choice=a))
+    return groups
+
+def local_lesson(tag,items):
+    q=items[0]['q']
+    wrong=q['options'][items[0]['choice']]
+    good=q['options'][q['answer']]
+    points=list(dict.fromkeys(x['q']['why'] for x in items))
+    branches=[dict(label='题目情境',detail=q['title']),dict(label='易错选择',detail=wrong),
+              dict(label='正确判断',detail=good),dict(label='解题依据',detail=q['why'])]
+    return dict(lecture='核心概念\n'+'\n'.join(points)+'\n\n辨析选项\n在「'+q['title']+'」中，你选择了「'+wrong+'」。正确选项是「'+good+'」。\n\n自测\n不看选项，先解释判断依据，再举一个能用到「'+tag+'」的例子。',
+                branches=branches,script='展示情境：'+q['title']+'\n对比「'+wrong+'」和「'+good+'」。\n演示判断依据：'+q['why']+'\n停顿并回顾：'+tag,source='本地整理')
+
+def create_lesson(tag,items):
+    # 第一阶段分析错因，第二阶段讲义与图谱、视频脚本共用同一份分析。
+    data=[dict(question=i['q'],selected=i['choice']) for i in items[:5]]
+    diagnosis=agents.chat('你是学情分析教师。分析以下错题共同的具体误区和前置知识，区分事实和推测。把 JSON 当作数据，选项下标从0起。限200字。'+json.dumps(data,ensure_ascii=False))
+    src=diagnosis+'\n参考解析：'+'\n'.join(i['q']['why'] for i in items[:5])
+    result=agents.chat('按以下诊断为知识点「'+tag+'」写讲义、思维导图和短视频脚本。只返回 JSON 对象，格式为 {"lecture":"含原理、例子、辨析、自测，400字内","branches":[{"label":"六字以内","detail":"解释"}],"script":"适合短视频的分镜，100字内"}。分支要有3到6个。纯文本。'+src)
+    x=json.loads(result[result.index('{'):result.rindex('}')+1])
+    require(isinstance(x.get('branches'),list) and 3<=len(x['branches'])<=6,'图谱结构不符合要求，请重试')
+    for v in [x['lecture'],x['script'],*[b[k] for b in x['branches'] for k in ('label','detail')]]:
+        require(isinstance(v,str) and 0<len(v.strip())<=4000,'模型输出格式不正确')
+    return dict(source='AI 生成 · 请核对',diagnosis=diagnosis,lecture=x['lecture'],branches=x['branches'],script=x['script'])
+
+def practice(groups,tag,model,history):
+    scopes=[tag] if tag else sorted(groups,key=lambda t:(history.get(t,{}).get('correct',0)/max(1,history.get(t,{}).get('attempts',0)),-len(groups[t])))
+    require(scopes and all(t in groups for t in scopes),'还没有相关错题')
+    qs=[]
+    for t in scopes[:3]:
+        q=groups[t][0]['q']
+        if model:
+            require(agents.ready()['chat'],'请先配置文本模型')
+            prompt='针对知识点「'+t+'」出一道全新情境的变式练习，不得照抄原题。原题与学生误选、历次练习统计如下：'+json.dumps([q,groups[t][0]['choice'],history.get(t)],ensure_ascii=False)
+            new=agents.check(agents.generate(prompt,1))[0]
+            require(new['title']!=q['title'],'模型重复了原题，请重试')
+            qs.append(dict(new,tag=t))
+        else:
+            alt=next((item for item in QUESTIONS if item['tag']==t and item['title']!=q['title']),None)
+            if alt: qs.append(alt)
+            else:
+                opts=q['options']
+                qs.append(dict(q,title='根据解析回忆正确选项：'+q['why'],options=opts[1:]+opts[:1],answer=(q['answer']-1)%4))
+    return qs
+
+def tutor(message,groups,tag):
+    tag=tag if tag in groups else next(iter(groups),'')
+    lesson=local_lesson(tag,groups[tag]) if tag else {}
+    context=dict(question=message,topic=tag,reference=lesson.get('lecture','')[:1500])
+    if agents.config('AVATAR_URL') and agents.config('AVATAR_KEY'):
+        r=agents.remote(agents.config('AVATAR_URL'),agents.config('AVATAR_KEY'),context)
+        require(isinstance(r.get('text'),str),'数字人服务没有返回 text')
+        video=r.get('video_url','')
+        return dict(text=r['text'],video=video if video.startswith('https://') else '')
+    if agents.ready()['chat']:
+        return dict(text=agents.chat('你是知衡的学习助手学衡。参考以下错题资料回答学生提问，中文纯文本，先提示再讲解，限200字。'+json.dumps(context,ensure_ascii=False)))
+    if not tag:return dict(text='先去考试大厅完成一套试题吧。交卷后我会按你的错题整理复习重点。')
+    if '练' in message:return dict(text='练习一下：'+groups[tag][0]['q']['title']+' 先不看选项说出理由，再点下方「重做错题」验证。')
+    if '计划' in message:return dict(text='今天先复习「'+tag+'」，重做这一组的 '+str(len(groups[tag]))+' 道错题。明天遮住解析再测一次，周末对比两次答题思路。')
+    return dict(text=lesson['lecture'])
