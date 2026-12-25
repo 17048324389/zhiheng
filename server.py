@@ -132,12 +132,16 @@ class Handler(BaseHTTPRequestHandler):
             sessions.pop(sid,None)
             self.cookie='expired'
             return {}
-        if op in ('code','login'):
-            email=identity.normalize(d.get('email'))
-            if op=='code':return identity.send_code(email)
-            identity.verify(email,d.get('code'))
-            role=identity.role_of(email)
-            name=str(d.get('name','')).strip()[:20] or email.split('@')[0][:20]
+        if op in ('code','login','admin-login'):
+            if op=='admin-login':
+                identity.verify_admin(d.get('username'),d.get('password'))
+                email,role,name=identity.ADMIN_ID,'admin','管理员'
+            else:
+                email=identity.normalize(d.get('email'))
+                if op=='code':return identity.send_code(email)
+                identity.verify(email,d.get('code'))
+                role=identity.role_of(email)
+                name=str(d.get('name','')).strip()[:20] or email.split('@')[0][:20]
             sql('INSERT OR IGNORE INTO people(email,role,name,grade) VALUES(?,?,?,?)',(email,role,name,'待分班' if role=='student' else ''))
             require(sql('SELECT enabled FROM people WHERE email=?',(email,)).fetchone()[0],'账号已停用')
             sessions.pop(sid,None)

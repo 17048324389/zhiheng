@@ -7,6 +7,8 @@ os.environ.update(ZH_MODE='school',EXAM_PORT='18766',QQ_EMAIL='fake@qq.com',QQ_S
     CHAT_KEY='fake',CHAT_MODEL='mock',ARK_KEY='fake',SEEDANCE_MODEL='mock',AVATAR_KEY='fake',AVATAR_URL='https://invalid.local/avatar')
 import server,agents,identity
 from bank import QUESTIONS
+admin_password=os.urandom(16).hex()
+os.environ.update(ADMIN_USERNAME='test-manager',ADMIN_PASSWORD_HASH=identity.hash_password(admin_password))
 inbox={}
 class SMTP:
     def __init__(self,*args,**kw):assert args==('smtp.qq.com',465)
@@ -51,7 +53,12 @@ with tempfile.TemporaryDirectory() as td,patch('identity.smtplib.SMTP_SSL',SMTP)
     threading.Thread(target=srv.serve_forever,daemon=True).start()
     try:
         session()('code',bad=True,email='aaa@dlmu.edu.cn.qq.com')
-        a,t,s,b=map(sign,['admin','t','one','two'])
+        a=session()
+        a('admin-login',bad=True,username='test-manager',password='invalid')
+        a('admin-login',username='test-manager',password=admin_password)
+        assert a('state')['role']=='admin' and not inbox
+        assert sign('admin')('state')['role']=='student'  # 旧邮箱名单不能授予管理员权限
+        t,s,b=map(sign,['t','one','two'])
         assert s('state')['role']=='student'
         for who,grade in [('one','A'),('two','B')]:a('assign',id=who+identity.SUFFIX,grade=grade)
         future=t('publish',qs=QUESTIONS[:2],title='定时测试',grade='A',start=int(time.time())+2)['id']

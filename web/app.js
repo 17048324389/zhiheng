@@ -49,18 +49,21 @@ async function busy(el,action,label='请稍候…'){
  let old=el.innerHTML;el.disabled=true;el.textContent=label
  try{await action()}finally{el.disabled=false;el.innerHTML=old}
 }
-function login(){
+function login(adminMode=false){
  clearInterval(tabTimer);if(window.speechSynthesis?.speaking)speechSynthesis.cancel();S=null;topic="Android";grade="";startAt="";groups=[];records={};draft=[];paperTitle='';training=null;focusTopic=0
  if(native&&!params.has('login')){location.href='examapp://logout';return}
  root.innerHTML=`<div class="login"><div class="intro">${brand}<div class="kicker">在线考试系统</div>
  <canvas id="room" aria-label="可旋转的立体考场"></canvas>
  <div class="tip" id="seat">左右拖动旋转考场 · 点选一张课桌</div></div>
  <form class="form" onsubmit="event.preventDefault();sign(this)"><div class="between"><h1>欢迎来到知衡</h1><span class="pill">${demo?'演示环境':'校园版'}</span></div>
- <p class="muted">仅限大连海事大学校园邮箱，首次验证自动注册</p>
- ${demo?`<div class="tabs">${Object.entries(roles).map(([k,v])=>`<button type="button" onclick="sample('${k}',this)" class="${k=='student'?'sel':''}">${v}</button>`).join('')}</div>`:'<br>'}
+ <p class="muted">${adminMode?'管理员使用独立账号登录，无需校园邮箱。':'学生和教师仅限海大邮箱，首次验证自动注册。'}</p>
+ ${demo?`<div class="tabs">${Object.entries(roles).map(([k,v])=>`<button type="button" onclick="sample('${k}',this)" class="${k=='student'?'sel':''}">${v}</button>`).join('')}</div>`:`<div class="tabs"><button type="button" class="${adminMode?'':'sel'}" onclick="login()">学生 / 教师</button><button type="button" class="${adminMode?'sel':''}" onclick="login(true)">管理员</button></div>`}
+ ${adminMode?`<label>管理员账号<input id="adminName" autocomplete="username" maxlength="64" required></label>
+ <label>密码<input id="adminPassword" autocomplete="current-password" type="password" maxlength="128" required></label>`:`
  <label>校园邮箱<input id="email" type="email" autocomplete="email" placeholder="学号或工号@dlmu.edu.cn" value="${demo?'student@dlmu.edu.cn':''}" required></label>
  <label>邮箱验证码</label><div class="row otp"><input id="otp" placeholder="6 位验证码" required inputmode="numeric" maxlength="6" autocomplete="one-time-code"><button type="button" id="request" onclick="requestCode(this)">获取验证码</button></div>
- <button class="primary wide" id="signin">验证并登录　→</button><div class="muted" id="hint">${demo?'示例邮箱仅用于演示，点获取验证码自动填入，不发送邮件。':'验证码 5 分钟内有效。教师和管理员由学校邮箱名单识别。'}</div></form></div>`
+ `}
+ <button class="primary wide" id="signin">${adminMode?'管理员登录':'验证并登录'}　→</button><div class="muted" id="hint">${demo?'示例邮箱仅用于演示，点获取验证码自动填入，不发送邮件。':adminMode?'仅限平台管理员使用。':'验证码 5 分钟内有效。教师身份由校园邮箱名单识别。'}</div></form></div>`
  classroom()
 }
 function sample(k,b){
@@ -75,7 +78,8 @@ function requestCode(el){return busy(el,async()=>{
 },'发送中…')}
 async function sign(form){
  await busy($('signin'),async()=>{
- await api('login',{email:$('email').value.trim(),code:$('otp').value})
+ if($('adminName'))await api('admin-login',{username:$('adminName').value.trim(),password:$('adminPassword').value})
+ else await api('login',{email:$('email').value.trim(),code:$('otp').value})
  if(native)location.href='examapp://workspace'
  else await go(0)
  })

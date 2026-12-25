@@ -1,6 +1,6 @@
 """学校邮箱一次性验证码。演示模式只接受预设虚构身份。"""
 from email.message import EmailMessage
-import os, re, secrets, smtplib, ssl, threading, time
+import hashlib, os, re, secrets, smtplib, ssl, threading, time
 
 DEMO=os.getenv('ZH_MODE','school')=='demo'
 SUFFIX='@dlmu.edu.cn'
@@ -8,6 +8,38 @@ SAMPLES={role+SUFFIX:role for role in ('student','teacher','admin')}
 lock=threading.Lock()
 pending={}
 recent=[]
+# 独立主键不属于校园邮箱空间，修改用户名后保留管理记录。
+ADMIN_ID='@administrator'
+admin_failures=[]
+
+def hash_password(password):
+    require(6<=len(password)<=128,'管理员密码需为 6 到 128 位')
+    salt=secrets.token_bytes(16)
+    digest=hashlib.pbkdf2_hmac('sha256',password.encode(),salt,600000)
+    return f'pbkdf2_sha256:600000:{salt.hex()}:{digest.hex()}'
+
+def verify_admin(username,password):
+    account=os.getenv('ADMIN_USERNAME','').strip()
+    record=os.getenv('ADMIN_PASSWORD_HASH','')
+    require(not DEMO)
+    require(account and record,'请先在电脑的知衡配置工具设置管理员账号和密码')
+    with lock:
+        now=time.monotonic()
+        admin_failures[:]=[t for t in admin_failures if t>now-60]
+        require(len(admin_failures)<5,'尝试过于频繁，请稍后再试')
+        valid=False
+        if isinstance(password,str) and 6<=len(password)<=128 and username==account:
+            try:
+                kind,cost,salt,digest=record.split(':')
+                if kind=='pbkdf2_sha256' and cost=='600000':
+                    computed=hashlib.pbkdf2_hmac('sha256',password.encode(),bytes.fromhex(salt),int(cost))
+                    valid=secrets.compare_digest(bytes.fromhex(digest),computed)
+            except ValueError:
+                pass
+        if not valid:
+            admin_failures.append(now)
+            raise ValueError('管理员账号或密码错误')
+        admin_failures.clear()
 
 def require(test,message='当前身份无权执行此操作'):
     if not test: raise ValueError(message)
@@ -20,9 +52,9 @@ def normalize(raw):
 
 def role_of(email):
     if DEMO: return SAMPLES.get(email,'student')
-    for role in ('admin','teacher'):
-        if email in [e.strip().lower() for e in os.getenv(role.upper()+'_EMAILS','').split(',')]:
-            return role
+    if email==ADMIN_ID:return 'admin'
+    if email in [e.strip().lower() for e in os.getenv('TEACHER_EMAILS','').split(',')]:
+        return 'teacher'
     return 'student'
 
 def send_code(email):
