@@ -315,13 +315,8 @@ class Handler(BaseHTTPRequestHandler):
             rows=[dict(r) for r in sql('''SELECT a.name,r.score,r.stamp,r.answers FROM people a
                 LEFT JOIN results r ON a.email=r.user AND r.paper=? WHERE
                 (a.grade=? AND a.role='student' AND a.enabled=1) OR r.score IS NOT NULL ORDER BY r.score DESC''',(pid,p['grade']))]
-            counts=[0]*len(qs)
-            for rec in rows:
-                ans=rec.pop('answers')
-                if ans:
-                    rec['answers']=json.loads(ans)
-                    for i,v in enumerate(rec['answers']):counts[i]+=int(v==qs[i]['answer'])
-            return dict(rows=rows,qs=qs,counts=counts,**timing)
+            stats=exam.question_counts(qs,rows)
+            return dict(rows=rows,qs=qs,**stats,**timing)
         r=sql('SELECT * FROM results WHERE paper=? AND user=?',(pid,u)).fetchone()
         if student and not r:
             require(p['grade']==me['grade'],'考试未开放')
@@ -332,7 +327,7 @@ class Handler(BaseHTTPRequestHandler):
             if not student:return dict(qs=qs,**timing)
             if not r:
                 return dict(qs=[dict(title=q['title'],options=q['options']) for q in qs],
-                            draft=exam.load_draft(db,pid,u),**timing)
+                            draft=exam.open_draft(db,p,u,len(qs),now),**timing)
             a=json.loads(r['answers'])
             return dict(qs=qs,answers=a,score=r['score'],**timing,**agents.review(qs,a))
         if op in ('submit','draft'):

@@ -1,6 +1,7 @@
 """真实回环 HTTP + 临时 SQLite；邮件、外部服务、考试时钟均隔离。"""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, ExitStack
+import json
 import sqlite3
 import tempfile
 import threading
@@ -51,7 +52,9 @@ class ExamTest(unittest.TestCase):
             self.assertEqual(db.execute('SELECT * FROM papers').fetchone(), (1,0,1,None))
         for duration in (None, ''):
             pid = self.publish(durationMinutes=duration)
-            self.assertIsNone(self.a('paper',id=pid)['endAt'])
+            paper = self.a('paper',id=pid)
+            self.assertIsNone(paper['endAt'])
+            self.assertIsNone(paper['draft'])
         pid = self.publish()
         self.clock.return_value += 3600
         self.a('submit',id=pid,answers=[0,0,1])
@@ -72,12 +75,90 @@ class ExamTest(unittest.TestCase):
         d = self.a('draft',id=pid,answers=[0,None,None],revision=0)
         self.assertEqual(d['revision'],1)
         self.a('draft',bad=True,id=pid,answers=[0,0,0],revision=0)
-        self.assertIsNone(self.b('paper',id=pid)['draft'])
+        self.assertIsNone(self.b('state')['papers'][0]['result'])
         self.assertNotIn('draft',self.t('paper',id=pid))
         self.clock.return_value += 60
         self.assertEqual(self.a('state')['papers'][0]['result']['score'],33)
         self.assertIsNone(self.b('state')['papers'][0]['result'])
         self.assertIn('截止',self.b('paper',bad=True,id=pid))
+
+    def test_partial_submit_and_review(self):
+        qs = [dict(self.qs[0], title='题目 '+str(i)) for i in range(10)]
+        pid = self.t('publish', title='未答计分', grade='A', qs=qs)['id']
+        answers = [0]*6 + [1,3,None,None]
+        self.a('submit',id=pid,answers=answers)
+        self.a('submit',bad=True,id=pid,answers=[0]*10)
+        with closing(sqlite3.connect(server.DB)) as db:
+            raw, score = db.execute('SELECT answers,score FROM results WHERE paper=?',(pid,)).fetchone()
+        self.assertEqual((json.loads(raw),score),(answers,60))
+        paper = self.a('paper',id=pid)
+        self.assertEqual((paper['answers'],paper['score']),(answers,60))
+        items = {i['number']:i['choice'] for g in self.a('study')['groups'] for i in g['items']}
+        self.assertEqual(items,{7:1,8:3,9:None,10:None})
+        self.assertEqual(self.b('study')['groups'],[])
+
+    def test_strict_answers(self):
+        pid = self.publish(durationMinutes=1)
+        invalid = [None,{},'012',[],[0,1],[0,1,2,3]]
+        invalid.extend([0,None,v] for v in (True,False,'1',1.0,-1,4,[],{}))
+        for answers in invalid:
+            for op in ('draft','submit'):
+                with self.subTest(op=op, answers=answers):
+                    self.assertIn('答案数量',self.a(op,bad=True,id=pid,answers=answers))
+        self.clock.return_value += 60
+        self.assertEqual(self.t('state')['papers'][0]['submitted'],0)
+
+    def test_blank_submit_and_question_counts(self):
+        pid = self.publish(durationMinutes=1)
+        self.a('draft',id=pid,answers=[0,0,0])
+        self.a('submit',id=pid,answers=[None]*3)
+        self.assertEqual(self.a('paper',id=pid)['score'],0)
+        stats = self.t('analysis',id=pid)
+        self.assertEqual([r['score'] for r in stats['rows']],[0,None])
+        self.assertNotIn('answers',stats['rows'][1])
+        self.assertEqual(stats['unansweredCounts'],[1,1,1])
+        self.b('submit',id=pid,answers=[0,2,None])
+        self.clock.return_value += 60
+        for client in (self.t,self.admin):
+            stats = client('analysis',id=pid)
+            self.assertEqual(stats['counts'],[1,0,0])
+            self.assertEqual(stats['wrongCounts'],[0,1,0])
+            self.assertEqual(stats['unansweredCounts'],[1,1,2])
+            self.assertEqual([r['answers'] for r in stats['rows']],[[0,2,None],[None]*3])
+
+    def test_open_without_selecting_vs_absent(self):
+        pid = self.publish(start=self.start+1,durationMinutes=1)
+        self.b('paper',bad=True,id=pid)
+        self.clock.return_value += 1
+        self.b('state')
+        self.t('switch',id=pid)
+        self.b('paper',bad=True,id=pid)
+        self.t('switch',id=pid)
+        self.c('paper',bad=True,id=pid)
+        draft = self.a('paper',id=pid)['draft']
+        self.assertEqual((draft['revision'],draft['answers']),(0,[None]*3))
+        self.assertEqual(self.t('state')['papers'][0]['submitted'],0)
+        self.clock.return_value += 60
+        self.b('paper',bad=True,id=pid)
+        stats = self.t('analysis',id=pid)
+        self.assertEqual([r['score'] for r in stats['rows']],[0,None])
+        self.assertEqual(stats['unansweredCounts'],[1,1,1])
+        self.assertEqual(self.t('state')['papers'][0]['submitted'],1)
+
+    def test_open_preserves_draft_and_version(self):
+        pid = self.publish(durationMinutes=1)
+        self.a('paper',id=pid)
+        self.a('draft',id=pid,answers=[0,2,None],revision=0)
+        self.clock.return_value += 5
+        draft = self.a('paper',id=pid)['draft']
+        self.assertEqual(draft,dict(answers=[0,2,None],revision=1,updatedAt=self.start))
+        self.assertEqual(self.b('paper',id=pid)['draft']['answers'],[None]*3)
+        self.clock.return_value += 55
+        self.a('submit',bad=True,id=pid,answers=[0,0,None])
+        stats = self.t('analysis',id=pid)
+        self.assertEqual([r['score'] for r in stats['rows']],[33,0])
+        self.assertEqual(stats['wrongCounts'],[0,1,0])
+        self.assertEqual(stats['unansweredCounts'],[1,1,2])
 
     def test_pause_reopen_login_and_restart(self):
         pid = self.publish(durationMinutes=3)

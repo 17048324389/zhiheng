@@ -32,10 +32,27 @@ def timing(paper, now):
     return dict(now=now, endAt=end, expired=expired, active=int(paper['active'] and not expired))
 
 
-def validate(answers, size, partial=False):
+def validate(answers, size):
     valid = (isinstance(answers, list) and len(answers) == size and
-             all((partial and a is None) or (type(a) is int and 0 <= a <= 3) for a in answers))
-    require(valid, '草稿需逐题填写 0 至 3 或 null' if partial else '请完成全部题目')
+             all(a is None or (type(a) is int and 0 <= a <= 3) for a in answers))
+    require(valid, '答案数量须与题数一致，每题只能是整数 0 至 3 或 null')
+
+
+def question_counts(qs, rows):
+    correct, wrong, unanswered = ([0] * len(qs) for _ in range(3))
+    for rec in rows:
+        raw = rec.pop('answers')
+        if raw is None:  # 未交卷不属于任何一道题的未答人数。
+            continue
+        rec['answers'] = json.loads(raw)
+        for i, choice in enumerate(rec['answers']):
+            if choice is None:
+                unanswered[i] += 1
+            elif choice == qs[i]['answer']:
+                correct[i] += 1
+            else:
+                wrong[i] += 1
+    return dict(counts=correct, wrongCounts=wrong, unansweredCounts=unanswered)
 
 
 def load_draft(db, pid, user):
@@ -45,9 +62,18 @@ def load_draft(db, pid, user):
     return dict(answers=json.loads(row['answers']), revision=row['revision'], updatedAt=row['updated_at'])
 
 
+def open_draft(db, paper, user, size, now):
+    # 限时卷首次取题即记为参加。版本 0 供首次同步使用，重进不覆盖已保存的选择。
+    if paper['end_at'] is not None:
+        db.execute('''INSERT INTO exam_drafts(paper,user,answers,updated_at,revision)
+            VALUES(?,?,?,?,0) ON CONFLICT(paper,user) DO NOTHING''',
+            (paper['id'], user, json.dumps([None] * size), now))
+    return load_draft(db, paper['id'], user)
+
+
 def save_draft(db, pid, user, data, size, now):
     answers = data.get('answers')
-    validate(answers, size, partial=True)
+    validate(answers, size)
     previous = load_draft(db, pid, user)
     revision = previous['revision'] if previous else 0
     # 客户端可带最近读取的版本，避免断网重试覆盖另一设备的新选择。
