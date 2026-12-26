@@ -7,7 +7,7 @@ from urllib.request import urlopen
 
 ROOT=Path(__file__).resolve().parent
 if '--demo' in sys.argv: os.environ['ZH_MODE']='demo'
-if (ROOT/'.env').exists() and os.getenv('ZH_MODE')!='demo':
+if os.getenv('ZH_SKIP_DOTENV')!='1' and os.getenv('ZH_MODE')!='demo' and (ROOT/'.env').exists():
     for line in (ROOT/'.env').read_text('utf-8-sig').splitlines():
         if '=' in line and not line.startswith('#'):
             k,v=line.split('=',1)
@@ -20,10 +20,16 @@ if DEMO:
     for k in ('CHAT_KEY','ARK_KEY','AVATAR_KEY'):os.environ.pop(k,None)
 DB=os.getenv('EXAM_DB',str(ROOT/('zh-demo.db' if DEMO else 'zh-school.db')))
 PORT=int(os.getenv('EXAM_PORT','8765'))
-CLASSES=list(dict.fromkeys(s.strip() for s in os.getenv('CLASS_NAMES','软件工程一班,软件工程二班').split(',') if s.strip())) or ['默认班']
+class_names=os.getenv('CLASS_NAMES','软件工程一班,软件工程二班' if DEMO else '')
+CLASSES=list(dict.fromkeys(s.strip() for s in class_names.split(',') if s.strip() and s.strip()!='待分班'))
+if DEMO and not CLASSES:CLASSES=['默认班']
 sessions={}
 dump=lambda obj:json.dumps(obj,ensure_ascii=False)
 TEMPLATE=['知识点','题干','选项A','选项B','选项C','选项D','正确答案','解析']
+
+def percentage(correct,total):
+    """非负百分制成绩统一四舍五入，避免 Python 与前端在半分时取整不同。"""
+    return (200 * correct + total) // (2 * total)
 
 def seed(db):
     # 演示数据完全独立，首个学生留有三个不同的错题知识点。
@@ -38,7 +44,7 @@ def seed(db):
         user=('student' if not n else f'demo{n}')+SUFFIX
         mistakes=3 if n==0 else [0,1,1,2,3,4,5][n%7]
         ans=[(q['answer']+int((j+n*3)%8<mistakes))%4 for j,q in enumerate(QUESTIONS)]
-        db.execute('INSERT INTO results(paper,user,answers,score) VALUES(1,?,?,?)',(user,dump(ans),round((8-mistakes)*100/8)))
+        db.execute('INSERT INTO results(paper,user,answers,score) VALUES(1,?,?,?)',(user,dump(ans),percentage(8-mistakes,8)))
     db.execute("INSERT INTO posts(author,message) VALUES(?,?)",('student'+SUFFIX,'希望考试结束后可以按知识点重做错题。'))
 
 def init():
@@ -57,11 +63,25 @@ def init():
                 new=identity.role_of(email)
                 if new!=role:db.execute('UPDATE people SET role=?, grade=? WHERE email=?',(new,'' if new!='student' else '待分班',email))
 
-def parse_csv(text):
+def selected_class(data):
+    require(CLASSES,'尚未配置班级，请在知衡配置工具填写班级名称并重启服务')
+    grade=data.get('grade')
+    require(grade in CLASSES,'请选择已配置的班级，配置变更后请刷新页面')
+    return grade
+
+def csv_rows(text):
+    require(isinstance(text,str),'请上传 UTF-8 CSV 文件')
     rows=csv.reader(io.StringIO(text.lstrip('\ufeff')),strict=True)
-    require(next(rows,[])==TEMPLATE,'请使用下载的 UTF-8 CSV 模板，保留首行列名和顺序')
+    try:
+        require(next(rows,[])==TEMPLATE,'请使用下载的 UTF-8 CSV 模板，保留首行列名和顺序')
+        for row in rows:
+            yield rows.line_num,row
+    except csv.Error:
+        raise ValueError(f'CSV 第 {rows.line_num} 行附近格式错误，请检查引号、换行和字段长度') from None
+
+def parse_csv(text):
     qs=[]
-    for n,row in enumerate(rows,2):
+    for n,row in csv_rows(text):
         if not any(row):continue
         row=[v.strip() for v in row]
         require(len(row)==8 and row[6].upper() in list('ABCD'),f'第 {n} 行需有 8 列且正确答案应为 A 至 D')
@@ -163,9 +183,13 @@ class Handler(BaseHTTPRequestHandler):
                 papers.append(dict(id=p['id'],title=p['title'],active=p['active'],start=p['start'],grade=p['grade'],
                     count=len(json.loads(p['qs'])),result=dict(r) if r else None,
                     submitted=0 if student else sql('SELECT COUNT(*) FROM results WHERE paper=?',(p['id'],)).fetchone()[0]))
-            return dict(user=u,role=role,name=me['name'],grade=me['grade'],classes=CLASSES,papers=papers,demo=DEMO,now=now,
+            state=dict(user=u,role=role,name=me['name'],grade=me['grade'],classes=CLASSES,papers=papers,demo=DEMO,now=now,
                 models=dict(**agents.ready(),avatar=bool(os.getenv('AVATAR_URL') and os.getenv('AVATAR_KEY'))),
                 users=[dict(r) for r in sql('SELECT * FROM people ORDER BY rowid DESC')] if admin else [])
+            if admin and not DEMO:
+                state['setup']=dict(mailConfigured=all(os.getenv(k,'').strip() for k in ('QQ_EMAIL','QQ_SMTP_CODE')),
+                    teacherCount=len(identity.teacher_emails()),classCount=len(CLASSES))
+            return state
         if op=='profile':
             sql('UPDATE people SET name=? WHERE email=?',(text_field(d,'name',20),u))
             return {}
@@ -182,8 +206,8 @@ class Handler(BaseHTTPRequestHandler):
         if op in ('toggle','assign'):
             require(admin and u!=d['id'])
             if op=='assign':
-                require(d['grade'] in CLASSES)
-                require(sql("UPDATE people SET grade=? WHERE email=? AND role='student'",(d['grade'],d['id'])).rowcount)
+                grade=selected_class(d)
+                require(sql("UPDATE people SET grade=? WHERE email=? AND role='student'",(grade,d['id'])).rowcount)
             else:
                 require(sql("UPDATE people SET enabled=1-enabled WHERE email=? AND role!='admin'",(d['id'],)).rowcount)
                 for key,(who,_) in list(sessions.items()):
@@ -191,16 +215,17 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         if op in ('generate','audit','publish','import'):
             require(teacher)
-            if op=='import':return dict(qs=parse_csv(d['csv']))
+            if op=='import':return dict(qs=parse_csv(d.get('csv')))
             if op=='generate':
                 n=int(d['n'])
                 require(1<=n<=8,'请检查题量')
                 return dict(qs=agents.check(agents.generate(text_field(d,'topic',600),n)))
             qs=agents.check(d['qs'])
             if op=='audit':return dict(report=agents.audit(qs))
-            grade=d['grade']
-            start=int(d.get('start',0))
-            require(grade in CLASSES and 0<=start<4102444800,'班级或时间不正确')
+            grade=selected_class(d)
+            start=d.get('start',0)
+            if isinstance(start,str) and start.isdecimal() and len(start)<=10:start=int(start)
+            require(type(start)==int and 0<=start<4102444800,'开考时间应为 Unix 秒，立即开考请填 0')
             title=text_field(d,'title',60)
             row=sql('INSERT INTO papers(title,qs,owner,grade,start) VALUES(?,?,?,?,?)',(title,dump(qs),u,grade,start))
             return dict(id=row.lastrowid)
@@ -277,7 +302,7 @@ class Handler(BaseHTTPRequestHandler):
             require(student and not r,'已交卷或无权提交')
             a=d['answers']
             require(isinstance(a,list) and len(a)==len(qs) and all(type(i)==int and i in range(4) for i in a),'请完成全部题目')
-            score=round(100*sum(q['answer']==v for q,v in zip(qs,a))/len(qs))
+            score=percentage(sum(q['answer']==v for q,v in zip(qs,a)),len(qs))
             sql('INSERT INTO results(paper,user,answers,score) VALUES(?,?,?,?)',(pid,u,dump(a),score))
             return {}
         raise ValueError('功能不可用')
