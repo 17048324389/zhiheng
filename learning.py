@@ -35,7 +35,8 @@ def create_lesson(tag,items):
     except json.JSONDecodeError:
         raise ValueError('讲义模型返回格式无法识别，请重试') from None
     require(isinstance(x.get('branches'),list) and 3<=len(x['branches'])<=6,'图谱结构不符合要求，请重试')
-    for v in [x['lecture'],x['script'],*[b[k] for b in x['branches'] for k in ('label','detail')]]:
+    require(all(isinstance(b,dict) for b in x['branches']),'图谱节点格式不正确，请重试')
+    for v in [x.get('lecture'),x.get('script'),*[b.get(k) for b in x['branches'] for k in ('label','detail')]]:
         require(isinstance(v,str) and 0<len(v.strip())<=4000,'模型输出格式不正确')
     return dict(source='AI 生成 · 请核对',diagnosis=diagnosis,lecture=x['lecture'],branches=x['branches'],script=x['script'])
 
@@ -63,13 +64,27 @@ def tutor(message,groups,tag):
     tag=tag if tag in groups else next(iter(groups),'')
     lesson=local_lesson(tag,groups[tag]) if tag else {}
     context=dict(question=message,topic=tag,reference=lesson.get('lecture','')[:1500])
+    # 网络故障时只使用本机材料，避免静默切换到另一条计费接口。
+    try:
+        reply=remote_tutor(context)
+        if reply is not None:
+            return reply
+    except (OSError,ValueError,KeyError,TypeError,IndexError,AttributeError):
+        fallback=local_tutor(message,groups,tag,lesson)
+        fallback['text']='【在线服务暂不可用 · 本地复习】'+fallback['text']
+        return fallback
+    return local_tutor(message,groups,tag,lesson)
+
+def remote_tutor(context):
     if agents.config('AVATAR_URL') and agents.config('AVATAR_KEY'):
         r=agents.remote(agents.config('AVATAR_URL'),agents.config('AVATAR_KEY'),context)
-        require(isinstance(r.get('text'),str),'数字人服务没有返回 text')
+        require(isinstance(r.get('text'),str) and r['text'].strip(),'数字人服务没有返回 text')
         video=r.get('video_url','')
         return dict(text=r['text'],video=video if video.startswith('https://') else '')
     if agents.ready()['chat']:
         return dict(text=agents.chat('你是知衡的学习助手学衡。参考以下错题资料回答学生提问，中文纯文本，先提示再讲解，限200字。'+json.dumps(context,ensure_ascii=False)))
+
+def local_tutor(message,groups,tag,lesson):
     if not tag:return dict(text='先去考试大厅完成一套试题吧。交卷后我会按你的错题整理复习重点。')
     if '练' in message:return dict(text='练习一下：'+groups[tag][0]['q']['title']+' 先不看选项说出理由，再点下方「重做错题」验证。')
     if '计划' in message:return dict(text='今天先复习「'+tag+'」，重做这一组的 '+str(len(groups[tag]))+' 道错题。明天遮住解析再测一次，周末对比两次答题思路。')

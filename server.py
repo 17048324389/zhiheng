@@ -27,6 +27,10 @@ sessions={}
 dump=lambda obj:json.dumps(obj,ensure_ascii=False)
 TEMPLATE=['知识点','题干','选项A','选项B','选项C','选项D','正确答案','解析']
 
+def percentage(correct,total):
+    """非负百分制成绩统一四舍五入，避免 Python 与前端在半分时取整不同。"""
+    return (200 * correct + total) // (2 * total)
+
 def seed(db):
     # 演示数据完全独立，首个学生留有三个不同的错题知识点。
     for role,name in [('student','林小满'),('teacher','陈老师'),('admin','周管理员')]:
@@ -40,7 +44,7 @@ def seed(db):
         user=('student' if not n else f'demo{n}')+SUFFIX
         mistakes=3 if n==0 else [0,1,1,2,3,4,5][n%7]
         ans=[(q['answer']+int((j+n*3)%8<mistakes))%4 for j,q in enumerate(QUESTIONS)]
-        db.execute('INSERT INTO results(paper,user,answers,score) VALUES(1,?,?,?)',(user,dump(ans),round((8-mistakes)*100/8)))
+        db.execute('INSERT INTO results(paper,user,answers,score) VALUES(1,?,?,?)',(user,dump(ans),percentage(8-mistakes,8)))
     db.execute("INSERT INTO posts(author,message) VALUES(?,?)",('student'+SUFFIX,'希望考试结束后可以按知识点重做错题。'))
 
 def init():
@@ -298,7 +302,7 @@ class Handler(BaseHTTPRequestHandler):
             require(student and not r,'已交卷或无权提交')
             a=d['answers']
             require(isinstance(a,list) and len(a)==len(qs) and all(type(i)==int and i in range(4) for i in a),'请完成全部题目')
-            score=round(100*sum(q['answer']==v for q,v in zip(qs,a))/len(qs))
+            score=percentage(sum(q['answer']==v for q,v in zip(qs,a)),len(qs))
             sql('INSERT INTO results(paper,user,answers,score) VALUES(?,?,?,?)',(pid,u,dump(a),score))
             return {}
         raise ValueError('功能不可用')

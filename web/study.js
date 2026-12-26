@@ -6,6 +6,7 @@ const VIDEO_STATUS={
  submitted:['已提交','badge-info'],
  queued:['排队中','badge-info'],
  running:['生成中','badge-warn'],
+ unavailable:['暂无可播放地址，请稍后查询原任务','badge-warn'],
  succeeded:['已完成','badge-ok'],
  failed:['失败，可重试','badge-err'],
  expired:['已过期，可重新生成','badge-err'],
@@ -90,7 +91,7 @@ async function submitExam(el){
    const items=Q.map((q,i)=>({tag:q.tag,correct:q.answer===A[i]}))
    await api('record',{items})
    const wrong=items.filter(x=>!x.correct).length
-   R={answers:A,wrong,score:Math.round(100*(1-wrong/Q.length))}
+   R={answers:A,wrong,score:Math.round(100*(Q.length-wrong)/Q.length)}
    submitting=false
    return review()
   }

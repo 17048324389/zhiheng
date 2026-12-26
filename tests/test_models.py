@@ -175,6 +175,10 @@ class TestVideo(unittest.TestCase):
             out = agents.video('脚本', 'task-1')
         self.assertEqual(out['url'], '')
 
+    def test_missing_playback(self):
+        for content in (None, {}, {'video_url':'https://'}, {'video_url':123}):
+            self._query({'status':'succeeded','content':content}, 'unavailable')
+
     def test_network_error(self):
         with patch.dict(os.environ, VIDEO_ENV), patch('agents.remote',
                 side_effect=urllib.error.URLError('timeout')):
@@ -183,6 +187,12 @@ class TestVideo(unittest.TestCase):
 
 
 class TestReady(unittest.TestCase):
+    def test_tutor_timeout(self):
+        for env in (CHAT_ENV,dict(AVATAR_URL='https://example.org',AVATAR_KEY='test')):
+            with patch.dict(os.environ,env,clear=True), patch('agents.remote',side_effect=TimeoutError) as api:
+                self.assertIn('本地复习',learning.tutor('讲解',{},'')['text'])
+                api.assert_called_once()
+
     def test_empty(self):
         with patch.dict(os.environ, EMPTY_ENV):
             r = agents.ready()
@@ -224,6 +234,12 @@ class TestCreateLesson(unittest.TestCase):
                 side_effect=self._remote(json.dumps(obj, ensure_ascii=False))):
             with self.assertRaises(ValueError):
                 learning.create_lesson('Activity 生命周期', make_groups()['Activity 生命周期'])
+
+    def test_missing_script(self):
+        obj=dict(lecture='讲义',branches=[dict(label='概念',detail='说明')]*3)
+        with patch.dict(os.environ, CHAT_ENV), patch('agents.remote',side_effect=self._remote(json.dumps(obj))):
+            with self.assertRaises(ValueError):
+                learning.create_lesson('Activity 生命周期',make_groups()['Activity 生命周期'])
 
     def test_garbled_object(self):
         with patch.dict(os.environ, CHAT_ENV), patch('agents.remote',

@@ -1,5 +1,6 @@
 """所有外部调用仅在用户点击时从服务端发起。"""
 import json, os, urllib.request, re
+from urllib.parse import urlsplit
 from bank import QUESTIONS
 
 def config(k):
@@ -122,11 +123,19 @@ def video(script,task=None):
             raise ValueError('任务号无效')
         try:
             r=remote(ARK+'/'+task,config('ARK_KEY'))
-        except urllib.error.URLError:
+        except (urllib.error.URLError, TimeoutError):
             raise ValueError('视频状态查询超时或网络异常，请稍后重试') from None
         status=str(r.get('status','')).lower()
         if status=='canceled':status='cancelled'
-        url=r.get('content',{}).get('video_url','')
-        return dict(status=status,url=url if url.startswith('https://') else '')
+        content=r.get('content')
+        url=content.get('video_url') if isinstance(content,dict) else None
+        try:
+            valid=isinstance(url,str) and url.startswith('https://') and urlsplit(url).hostname
+        except ValueError:
+            valid=False
+        # 保留原任务号。缺少可播放地址时只允许再次查询，避免重复扣费。
+        if status=='succeeded' and not valid:
+            return dict(status='unavailable',url='')
+        return dict(status=status,url=url if valid and status=='succeeded' else '')
     return remote(ARK,config('ARK_KEY'),dict(model=config('SEEDANCE_MODEL'),
         content=[dict(type='text',text='用简洁教学动画可视化以下知识点，中文讲解：'+script[:1200])]))['id']

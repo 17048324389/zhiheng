@@ -172,6 +172,11 @@ with tempfile.TemporaryDirectory() as td,patch('identity.smtplib.SMTP_SSL',SMTP)
         assert s('tutor',tag=tag,message='讲解')['text']=='数字人模拟'
         assert t('generate',topic='根据场景出题',n=1)['qs'][0]['title']==QUESTIONS[2]['title']
         b('lesson',tag=tag,bad=True)
+        qs=[dict(QUESTIONS[0],title='取整测试 '+str(i),answer=0) for i in range(8)]
+        rounding=t('publish',grade='A',title='百分制取整',qs=qs)['id']
+        s('submit',id=rounding,answers=[0]*5+[1]*3)
+        assert s('paper',id=rounding)['score']==63
+        assert t('analysis',id=rounding)['rows'][0]['score']==63
         a('toggle',id='one@dlmu.edu.cn')
         assert s('state')['login']
         a('toggle',id='one@dlmu.edu.cn')
