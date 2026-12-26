@@ -28,14 +28,14 @@ def fake_api(url,key,data=None):
     return {'choices':[{'message':{'content':result}}]}
 def session():
     client=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-    def call(op,bad=False,**args):
-        req=urllib.request.Request('http://127.0.0.1:18766/'+op,json.dumps(args).encode(),{'Content-Type':'application/json'})
+    def call(op,bad=False,allow_rejection=False,**args):
+        req=urllib.request.Request(f'http://127.0.0.1:{server.PORT}/'+op,json.dumps(args).encode(),{'Content-Type':'application/json'})
         try:
-            r=json.load(client.open(req))
+            r=json.load(client.open(req,timeout=15))
             assert not bad,(op,r)
             return r
         except urllib.error.HTTPError as e:
-            assert bad and e.code==400,(op,e.read())
+            assert (bad or allow_rejection) and e.code==400,(op,e.read())
             return json.load(e)['error']
     return call
 def sign(who):
@@ -133,55 +133,59 @@ def check_exam(a,t,s,b):
     a('reply',id=post,message='明天')
     assert s('wall')['posts'][0]['reply']=='明天'
 
-with tempfile.TemporaryDirectory() as td,patch('identity.smtplib.SMTP_SSL',SMTP),patch('agents.remote',fake_api):
-    server.DB=td+'/data.db'
-    server.init()
-    srv=server.ThreadingHTTPServer(('127.0.0.1',server.PORT),server.Handler)
-    threading.Thread(target=srv.serve_forever,daemon=True).start()
-    try:
-        session()('code',bad=True,email='aaa@dlmu.edu.cn.qq.com')
-        a=session()
-        with patch.dict(os.environ,ADMIN_PASSWORD_HASH=''):
-            assert '配置' in a('admin-login',bad=True,username='test-manager',password=admin_password)
-        a('admin-login',bad=True,username='test-manager',password='invalid')
-        a('admin-login',username='test-manager',password=admin_password)
-        assert a('state')['role']=='admin' and not inbox
-        check_codes()
-        check_setup(a)
-        assert sign('admin')('state')['role']=='student'  # 旧邮箱名单不能授予管理员权限
-        t,s,b=map(sign,['t','one','two'])
-        assert s('state')['role']=='student' and s('state')['grade']=='待分班'
-        assert t('state')['role']=='teacher'
-        assert all('setup' not in client('state') for client in (t,s))
-        check_input(a,t)
-        for who,grade in [('one','A'),('two','B')]:a('assign',id=who+identity.SUFFIX,grade=grade)
-        check_exam(a,t,s,b)
-        print('SCHOOL FLOW PASS: codes, setup, input, exam')
-        future=t('publish',qs=QUESTIONS[:2],title='定时测试',grade='A',start=int(time.time())+2)['id']
-        s('paper',bad=True,id=future)
-        assert not b('state')['papers']
-        b('paper',bad=True,id=future)
-        with patch('server.time.time',return_value=time.time()+2):
-            s('submit',answers=[0,0],id=future)
-        assert t('analysis',id=future)['counts']==[0,1]
-        tag=QUESTIONS[0]['tag']
-        assert s('lesson',tag=tag,ai=True)['lesson']['lecture']=='讲义'
-        assert s('practice',tag=tag,ai=True)['qs'][0]['tag']==tag
-        assert s('video',tag=tag,confirmed=True)['status']=='submitted'
-        assert s('video',tag=tag)['status']=='succeeded'
-        assert s('tutor',tag=tag,message='讲解')['text']=='数字人模拟'
-        assert t('generate',topic='根据场景出题',n=1)['qs'][0]['title']==QUESTIONS[2]['title']
-        b('lesson',tag=tag,bad=True)
-        qs=[dict(QUESTIONS[0],title='取整测试 '+str(i),answer=0) for i in range(8)]
-        rounding=t('publish',grade='A',title='百分制取整',qs=qs)['id']
-        s('submit',id=rounding,answers=[0]*5+[1]*3)
-        assert s('paper',id=rounding)['score']==63
-        assert t('analysis',id=rounding)['rows'][0]['score']==63
-        a('toggle',id='one@dlmu.edu.cn')
-        assert s('state')['login']
-        a('toggle',id='one@dlmu.edu.cn')
-        assert s('state')['login']
-        print('SCHOOL PASS')
-    finally:
-        srv.shutdown()
-        srv.server_close()
+def run():
+    with tempfile.TemporaryDirectory() as td,patch('identity.smtplib.SMTP_SSL',SMTP),patch('agents.remote',fake_api):
+        server.DB=td+'/data.db'
+        server.init()
+        srv=server.ThreadingHTTPServer(('127.0.0.1',server.PORT),server.Handler)
+        threading.Thread(target=srv.serve_forever,daemon=True).start()
+        try:
+            session()('code',bad=True,email='aaa@dlmu.edu.cn.qq.com')
+            a=session()
+            with patch.dict(os.environ,ADMIN_PASSWORD_HASH=''):
+                assert '配置' in a('admin-login',bad=True,username='test-manager',password=admin_password)
+            a('admin-login',bad=True,username='test-manager',password='invalid')
+            a('admin-login',username='test-manager',password=admin_password)
+            assert a('state')['role']=='admin' and not inbox
+            check_codes()
+            check_setup(a)
+            assert sign('admin')('state')['role']=='student'  # 旧邮箱名单不能授予管理员权限
+            t,s,b=map(sign,['t','one','two'])
+            assert s('state')['role']=='student' and s('state')['grade']=='待分班'
+            assert t('state')['role']=='teacher'
+            assert all('setup' not in client('state') for client in (t,s))
+            check_input(a,t)
+            for who,grade in [('one','A'),('two','B')]:a('assign',id=who+identity.SUFFIX,grade=grade)
+            check_exam(a,t,s,b)
+            print('SCHOOL FLOW PASS: codes, setup, input, exam')
+            future=t('publish',qs=QUESTIONS[:2],title='定时测试',grade='A',start=int(time.time())+2)['id']
+            s('paper',bad=True,id=future)
+            assert not b('state')['papers']
+            b('paper',bad=True,id=future)
+            with patch('server.time.time',return_value=time.time()+2):
+                s('submit',answers=[0,0],id=future)
+            assert t('analysis',id=future)['counts']==[0,1]
+            tag=QUESTIONS[0]['tag']
+            assert s('lesson',tag=tag,ai=True)['lesson']['lecture']=='讲义'
+            assert s('practice',tag=tag,ai=True)['qs'][0]['tag']==tag
+            assert s('video',tag=tag,confirmed=True)['status']=='submitted'
+            assert s('video',tag=tag)['status']=='succeeded'
+            assert s('tutor',tag=tag,message='讲解')['text']=='数字人模拟'
+            assert t('generate',topic='根据场景出题',n=1)['qs'][0]['title']==QUESTIONS[2]['title']
+            b('lesson',tag=tag,bad=True)
+            qs=[dict(QUESTIONS[0],title='取整测试 '+str(i),answer=0) for i in range(8)]
+            rounding=t('publish',grade='A',title='百分制取整',qs=qs)['id']
+            s('submit',id=rounding,answers=[0]*5+[1]*3)
+            assert s('paper',id=rounding)['score']==63
+            assert t('analysis',id=rounding)['rows'][0]['score']==63
+            a('toggle',id='one@dlmu.edu.cn')
+            assert s('state')['login']
+            a('toggle',id='one@dlmu.edu.cn')
+            assert s('state')['login']
+            print('SCHOOL PASS')
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+if __name__=="__main__":
+    run()

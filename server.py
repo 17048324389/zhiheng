@@ -12,7 +12,7 @@ if os.getenv('ZH_SKIP_DOTENV')!='1' and os.getenv('ZH_MODE')!='demo' and (ROOT/'
         if '=' in line and not line.startswith('#'):
             k,v=line.split('=',1)
             os.environ.setdefault(k.strip(),v.strip())
-import agents, learning, identity
+import agents, learning, identity, exam
 from identity import DEMO, SUFFIX, require
 from bank import QUESTIONS
 
@@ -57,6 +57,7 @@ def init():
         CREATE TABLE IF NOT EXISTS practice(user TEXT,tag TEXT,attempts INTEGER,correct INTEGER,PRIMARY KEY(user,tag));
         CREATE TABLE IF NOT EXISTS resources(user TEXT,tag TEXT,lesson TEXT,task TEXT,PRIMARY KEY(user,tag));
         """)
+        exam.migrate(db)
         if DEMO and not db.execute('SELECT COUNT(*) FROM people').fetchone()[0]:seed(db)
         if not DEMO:
             for email,role in db.execute('SELECT email,role FROM people').fetchall():
@@ -169,27 +170,28 @@ class Handler(BaseHTTPRequestHandler):
             sessions[self.cookie]=email,time.time()+28800
             return dict(user=email)
         u,expiry=sessions.get(sid,('',0))
+        if not u:return dict(login=True,demo=DEMO)
+        # 先取得事务，再读取班级、权限与时钟；与关卷、分班、交卷串行化。
+        timed=op in ('state','paper','analysis','study','draft','submit','switch')
+        if timed or op=='publish':
+            sql('BEGIN IMMEDIATE')
         me=sql('SELECT * FROM people WHERE email=? AND enabled=1',(u,)).fetchone()
-        if expiry<time.time() or not me:return dict(login=True,demo=DEMO)
+        stamp=time.time()
+        if expiry<stamp or not me:return dict(login=True,demo=DEMO)
         role=me['role']
         student,teacher,admin=role=='student',role=='teacher',role=='admin'
-        now=int(time.time())
-        if op=='state':
-            papers=[]
-            for p in sql('SELECT * FROM papers ORDER BY id DESC'):
-                if teacher and p['owner']!=u:continue
-                r=sql('SELECT score,stamp FROM results WHERE paper=? AND user=?',(p['id'],u)).fetchone()
-                if student and not r and (p['grade']!=me['grade'] or not p['active']):continue
-                papers.append(dict(id=p['id'],title=p['title'],active=p['active'],start=p['start'],grade=p['grade'],
-                    count=len(json.loads(p['qs'])),result=dict(r) if r else None,
-                    submitted=0 if student else sql('SELECT COUNT(*) FROM results WHERE paper=?',(p['id'],)).fetchone()[0]))
-            state=dict(user=u,role=role,name=me['name'],grade=me['grade'],classes=CLASSES,papers=papers,demo=DEMO,now=now,
-                models=dict(**agents.ready(),avatar=bool(os.getenv('AVATAR_URL') and os.getenv('AVATAR_KEY'))),
-                users=[dict(r) for r in sql('SELECT * FROM people ORDER BY rowid DESC')] if admin else [])
-            if admin and not DEMO:
-                state['setup']=dict(mailConfigured=all(os.getenv(k,'').strip() for k in ('QQ_EMAIL','QQ_SMTP_CODE')),
-                    teacherCount=len(identity.teacher_emails()),classCount=len(CLASSES))
-            return state
+        now=int(stamp)
+        if timed:
+            settled=exam.settle_due(db,now,percentage)
+            if not settled:return self.exam_route(db,op,d,me,now)
+            # 拒绝迟交等业务错误时，保留该请求触发的结算；不提交其他操作。
+            sql('SAVEPOINT after_settlement')
+            try:
+                return self.exam_route(db,op,d,me,now)
+            except ValueError:
+                sql('ROLLBACK TO after_settlement')
+                db.commit()
+                raise
         if op=='profile':
             sql('UPDATE people SET name=? WHERE email=?',(text_field(d,'name',20),u))
             return {}
@@ -227,14 +229,14 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(start,str) and start.isdecimal() and len(start)<=10:start=int(start)
             require(type(start)==int and 0<=start<4102444800,'开考时间应为 Unix 秒，立即开考请填 0')
             title=text_field(d,'title',60)
-            row=sql('INSERT INTO papers(title,qs,owner,grade,start) VALUES(?,?,?,?,?)',(title,dump(qs),u,grade,start))
-            return dict(id=row.lastrowid)
-        if op in ('study','lesson','video','tutor','practice','record'):
+            end=exam.deadline(start,d.get('durationMinutes'),now)
+            row=sql('INSERT INTO papers(title,qs,owner,grade,start,end_at) VALUES(?,?,?,?,?,?)',
+                    (title,dump(qs),u,grade,start,end))
+            return dict(id=row.lastrowid,endAt=end,now=now)
+        if op in ('lesson','video','tutor','practice','record'):
             require(student)
             groups=learning.mistakes(sql,u)
             tag=d.get('tag','')
-            if op=='study':
-                return dict(groups=[dict(tag=k,items=v) for k,v in groups.items()],history=history(sql,u))
             if op=='tutor':return learning.tutor(text_field(d,'message',500),groups,tag)
             if op=='practice':
                 return dict(qs=learning.practice(groups,tag,bool(d.get('ai')),history(sql,u)))
@@ -268,12 +270,43 @@ class Handler(BaseHTTPRequestHandler):
             sql('''INSERT INTO resources(user,tag,task) VALUES(?,?,?)
                 ON CONFLICT(user,tag) DO UPDATE SET task=excluded.task''',(u,tag,task))
             return dict(status='submitted')
-        pid=int(d['id'])
+        raise ValueError('功能不可用')
+
+    def exam_route(self,db,op,d,me,now):
+        sql=db.execute
+        u,role=me['email'],me['role']
+        student,teacher,admin=role=='student',role=='teacher',role=='admin'
+        if op=='study':
+            require(student)
+            groups=learning.mistakes(sql,u)
+            return dict(groups=[dict(tag=k,items=v) for k,v in groups.items()],history=history(sql,u))
+        if op=='state':
+            papers=[]
+            for p in sql('SELECT * FROM papers ORDER BY id DESC'):
+                if teacher and p['owner']!=u:continue
+                r=sql('SELECT score,stamp FROM results WHERE paper=? AND user=?',(p['id'],u)).fetchone()
+                if student and not r and p['grade']!=me['grade']:continue
+                papers.append(dict(id=p['id'],title=p['title'],**exam.timing(p,now),start=p['start'],grade=p['grade'],
+                    count=len(json.loads(p['qs'])),result=dict(r) if r else None,
+                    submitted=0 if student else sql('SELECT COUNT(*) FROM results WHERE paper=?',(p['id'],)).fetchone()[0]))
+            state=dict(user=u,role=role,name=me['name'],grade=me['grade'],classes=CLASSES,papers=papers,demo=DEMO,now=now,
+                models=dict(**agents.ready(),avatar=bool(os.getenv('AVATAR_URL') and os.getenv('AVATAR_KEY'))),
+                users=[dict(r) for r in sql('SELECT * FROM people ORDER BY rowid DESC')] if admin else [])
+            if admin and not DEMO:
+                state['setup']=dict(mailConfigured=all(os.getenv(k,'').strip() for k in ('QQ_EMAIL','QQ_SMTP_CODE')),
+                    teacherCount=len(identity.teacher_emails()),classCount=len(CLASSES))
+            return state
+        raw_id=d.get('id')
+        if isinstance(raw_id,str) and raw_id.isdecimal() and len(raw_id)<=18:raw_id=int(raw_id)
+        require(type(raw_id)==int and 0<raw_id<2**63,'试卷编号不正确')
+        pid=raw_id
         p=sql('SELECT * FROM papers WHERE id=?',(pid,)).fetchone()
         require(p,'试卷不存在')
         require(student or admin or p['owner']==u)
+        timing=exam.timing(p,now)
         if op=='switch':
             require(not student)
+            require(not timing['expired'],'考试已截止，不能再次开放')
             sql('UPDATE papers SET active=1-active WHERE id=?',(pid,))
             return {}
         qs=json.loads(p['qs'])
@@ -288,22 +321,27 @@ class Handler(BaseHTTPRequestHandler):
                 if ans:
                     rec['answers']=json.loads(ans)
                     for i,v in enumerate(rec['answers']):counts[i]+=int(v==qs[i]['answer'])
-            return dict(rows=rows,qs=qs,counts=counts)
+            return dict(rows=rows,qs=qs,counts=counts,**timing)
         r=sql('SELECT * FROM results WHERE paper=? AND user=?',(pid,u)).fetchone()
         if student and not r:
-            require(p['grade']==me['grade'] and p['active'],'考试未开放')
+            require(p['grade']==me['grade'],'考试未开放')
+            require(not timing['expired'],'考试已截止，未交卷')
+            require(p['active'],'教师已暂时关闭考试，已同步草稿保留')
             require(p['start']<=now,'还没到开考时间')
         if op=='paper':
-            if not student:return dict(qs=qs)
-            if not r:return dict(qs=[dict(title=q['title'],options=q['options']) for q in qs])
+            if not student:return dict(qs=qs,**timing)
+            if not r:
+                return dict(qs=[dict(title=q['title'],options=q['options']) for q in qs],
+                            draft=exam.load_draft(db,pid,u),**timing)
             a=json.loads(r['answers'])
-            return dict(qs=qs,answers=a,score=r['score'],**agents.review(qs,a))
-        if op=='submit':
+            return dict(qs=qs,answers=a,score=r['score'],**timing,**agents.review(qs,a))
+        if op in ('submit','draft'):
             require(student and not r,'已交卷或无权提交')
-            a=d['answers']
-            require(isinstance(a,list) and len(a)==len(qs) and all(type(i)==int and i in range(4) for i in a),'请完成全部题目')
-            score=percentage(sum(q['answer']==v for q,v in zip(qs,a)),len(qs))
-            sql('INSERT INTO results(paper,user,answers,score) VALUES(?,?,?,?)',(pid,u,dump(a),score))
+            if op=='draft':
+                return dict(**exam.save_draft(db,pid,u,d,len(qs),now),**timing)
+            answers=d.get('answers')
+            exam.validate(answers,len(qs))
+            exam.finish(db,pid,u,qs,answers,percentage)
             return {}
         raise ValueError('功能不可用')
 
