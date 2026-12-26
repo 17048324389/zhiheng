@@ -141,6 +141,17 @@ async function analysis(id){
   const sent=rows.filter(r=>r.score!==null&&r.score!==undefined)
   const missing=rows.filter(r=>r.score===null||r.score===undefined)
   const n=sent.length,m=missing.length
+  const isValidAnsIdx=a=>Number.isInteger(a)&&a>=0&&a<4
+  const readCount=(arr,i,fallback)=>{
+    const raw=Array.isArray(arr)?arr[i]:undefined
+    return raw!==null&&raw!==undefined&&raw!==''&&Number.isFinite(Number(raw))?Number(raw):fallback
+  }
+  const qStats=qs.map((q,i)=>{
+    const ok=readCount(counts,i,0)
+    const fallbackWrong=sent.filter(r=>Array.isArray(r.answers)&&isValidAnsIdx(r.answers[i])&&r.answers[i]!==q.answer).length
+    const fallbackUnans=sent.filter(r=>Array.isArray(r.answers)&&!isValidAnsIdx(r.answers[i])).length
+    return {ok,wrong:readCount(data.wrongCounts,i,fallbackWrong),unans:readCount(data.unansweredCounts,i,fallbackUnans)}
+  })
   const passed=sent.filter(r=>r.score>=60).length
   const avg=n?Math.round(sent.reduce((s,r)=>s+r.score,0)/n):0
   const rate=n?Math.round(passed*100/n):0
@@ -152,7 +163,7 @@ async function analysis(id){
     const tag=(q.tag||'未分类').trim()||'未分类'
     const cur=topicMap.get(tag)||{tag,count:0,correct:0}
     cur.count+=1
-    cur.correct+=Number(counts[i])||0
+    cur.correct+=qStats[i].ok
     topicMap.set(tag,cur)
   })
   const topicSummary=[...topicMap.values()]
@@ -176,9 +187,10 @@ async function analysis(id){
     return `<div class="topic-summary-row"><div class="topic-summary-meta"><span><b>${esc(t.tag)}</b>（${t.count} 题）</span><b>${pct===null?'—':pct+'%'}</b></div><progress value="${t.correct}" max="${total||1}"></progress></div>`
   }).join('')}</div></div>
   <div class="card stack"><h3>逐题正确率</h3>${qs.map((q,i)=>{
-    const pct=n?Math.round(counts[i]*100/n):null
-    return `<details><summary class="q-summary"><span class="q-meta-row"><span>第 ${i+1} 题 · ${esc(q.tag||'未分类')}</span><b>${pct===null?'—':pct+'%'}</b></span><progress value="${counts[i]}" max="${n||1}"></progress></summary>
-    <b>${esc(q.title)}</b>${q.options.map((o,j)=>`<div class="q-option-row ${q.answer==j?'good':''}"><span>${letters[j]} · ${esc(o)}</span><b>${sent.filter(r=>r.answers&&r.answers[i]===j).length}人</b></div>`).join('')}<p class="note">${esc(q.why)}</p></details>`
+    const {ok,wrong,unans}=qStats[i]
+    const pct=n?Math.round(ok*100/n):null
+    return `<details><summary class="q-summary"><span class="q-meta-row"><span>第 ${i+1} 题 · ${esc(q.tag||'未分类')}</span><b>${pct===null?'—':pct+'%'}</b></span><span class="q-breakdown">正确 ${ok} · 答错 ${wrong} · 未作答 ${unans}</span><progress value="${ok}" max="${n||1}"></progress></summary>
+    <b>${esc(q.title)}</b>${q.options.map((o,j)=>`<div class="q-option-row ${q.answer==j?'good':''}"><span>${letters[j]} · ${esc(o)}</span><b>${sent.filter(r=>r.answers&&r.answers[i]===j).length}人</b></div>`).join('')}<div class="q-option-row q-unanswered-row"><span>未作答</span><b>${unans}人</b></div><p class="note">${esc(q.why)}</p></details>`
   }).join('')}</div></div>`,2)
   roster(-1)
   const nums=document.querySelectorAll('[data-count]'),ring=document.querySelector('.ring'),start=performance.now()

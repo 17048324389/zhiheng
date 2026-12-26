@@ -126,7 +126,24 @@ flowchart LR
 
 ---
 
-## 9. 待办与集成注意事项
+## 9. Round 2.1 对齐更新（对齐 `feat/exam-v2` `efc5c5a` 与 `feat/models-v2` `2d7bbbe`）
+
+- **`web/study.js`**：
+  - `submitExam()`：保留练习模式未答拦截；正式考试允许部分或全部未作答（`null`）直接交卷，当 `unanswered > 0` 时弹出「还有 N 道题未作答，未答题不得分。确认现在交卷？提交后无法修改。」；提交失败仍保留 `localStorage` 草稿。
+  - `openPaper()` + `renderSyncBarInner()`：首次限时考试返回全 `null` 的 `revision: 0` 自动草稿时，保持 `draftRevision`、`draftSyncState='idle'` 并显示「已进入限时作答，选择后自动同步」，不再误报「已从云端恢复草稿」/「已与云端保持同步」，且绝不覆盖非空本地草稿。
+  - `material()` 关联错题：`!isValidAns(item.choice)` 时渲染 `<p class="muted">作答　未作答</p>`，真正答错时渲染 `<p class="bad">误选　...</p>`。
+- **`web/studio.js` + `web/style.css`**：
+  - `analysis()` 优先读取后端 `wrongCounts` 与 `unansweredCounts`（缺省时自动基于已交卷 `r.answers` 回退计算）。
+  - `逐题正确率` 折叠项内展示 `.q-breakdown`（`正确 X · 答错 Y · 未作答 Z`），选项列表底部追加虚线分隔的 `.q-unanswered-row`（`未作答  Z人`），兼容 `360px`/`390px`、130% 字号与横屏零横向溢出。
+- **Round 2.1 四套测试实测结果**（退出码均为 `0`）：
+  - `tests/demo.py`：`PASS`
+  - `tests/school.py`：`SCHOOL FLOW PASS: codes, setup, input, exam` / `SCHOOL PASS`
+  - `tests/test_models.py`：`Ran 48 tests in 0.040s` / `OK`
+  - `tests/test_mobile_ui.py`：`MOBILE UI PASS`（新增未作答/全空交卷确认与 `null` 载荷校验、`wrongCounts`/`unansweredCounts` 展示与 `.q-unanswered-row` 校验、首次限时全 `null` `revision: 0` 草稿提示与不覆盖本地草稿校验、学习空间 `作答　未作答` 校验）
+
+---
+
+## 10. 待办与集成注意事项
 
 - 当前 PR #4（`integration/grade-review`）仍为 `OPEN`，本分支 `feat/mobile-v2` **暂未向 `main` 提 PR**；待 PR #4 合并后再统一变基/提 PR。
 - 后续仍需补充：真实 Android 物理真机验收（含不同厂商挖孔屏/中文语音包/软键盘高度）、真实 QQ 邮箱 SMTP 收信联调及真实模型/视频接口联调。

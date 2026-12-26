@@ -121,7 +121,7 @@ function renderSyncBarInner(){
  }
  const state=examLocked?'locked':draftSyncState
  const [cls,label]=map[state]||map.idle
- if(!cls)return '<span class="muted">本机自动保存</span>'
+ if(!cls)return `<span class="muted">${esc(draftSyncMsg||'本机自动保存')}</span>`
  const showRetry=(state==='offline'||state==='conflict')&&!examLocked
  return `<span class="sync-badge ${cls}">${esc(label)}</span>${draftSyncMsg?`<span class="muted">${esc(draftSyncMsg)}</span>`:''}${showRetry?'<button type="button" class="link" onclick="syncDraft(true)">立即同步</button>':''}`
 }
@@ -277,13 +277,21 @@ async function openPaper(id,direct=false){
   draftRevision=srv?(Number(srv.revision)||0):0
   if(srv&&localSaved){
    if(sameAnswers(srv.answers,localSaved)){
-    A=localSaved;draftSyncState='synced';draftSyncMsg='已与云端保持同步'
+    A=localSaved
+    if(A.some(v=>v!==null)){draftSyncState='synced';draftSyncMsg='已与云端保持同步'}
+    else{draftSyncState='idle';draftSyncMsg=(typeof R.endAt==='number'&&R.endAt>0)?'已进入限时作答，选择后自动同步':''}
    }else{
     A=localSaved;draftSyncState='offline';draftSyncMsg='本机有未同步修改'
    }
   }else if(srv){
-   A=srv.answers.slice();writeStore(key(),JSON.stringify(A))
-   draftSyncState='synced';draftSyncMsg='已从云端恢复草稿'
+   A=srv.answers.slice()
+   if(A.some(v=>v!==null)){
+    writeStore(key(),JSON.stringify(A))
+    draftSyncState='synced';draftSyncMsg='已从云端恢复草稿'
+   }else{
+    draftSyncState='idle'
+    draftSyncMsg=(typeof R.endAt==='number'&&R.endAt>0)?'已进入限时作答，选择后自动同步':''
+   }
   }else if(localSaved){
    A=localSaved
    if(A.some(v=>v!==null)){draftSyncState='offline';draftSyncMsg='本机草稿尚未同步到云端'}
@@ -334,8 +342,14 @@ function choose(i){
 }
 async function submitExam(el){
  if(submitting||examLocked)return
- if(A.includes(null)){index=A.indexOf(null);question();return toast('请先完成剩余题目')}
- if(!training&&!confirm('确认交卷？提交后无法修改。'))return
+ if(training&&A.includes(null)){index=A.indexOf(null);question();return toast('请先完成剩余题目')}
+ if(!training){
+  const unanswered=A.filter(v=>v===null).length
+  const msg=unanswered>0
+   ?'还有 '+unanswered+' 道题未作答，未答题不得分。确认现在交卷？提交后无法修改。'
+   :'确认交卷？提交后无法修改。'
+  if(!confirm(msg))return
+ }
  if(draftSyncTimer){clearTimeout(draftSyncTimer);draftSyncTimer=null}
  submitting=true
  const btnEl=el||$('submitExamBtn'),old=btnEl?btnEl.innerHTML:''
@@ -579,7 +593,7 @@ function material(t){
  frame(`<div class="narrow stack">${btn('← 学习空间','space()','link')}<h1>${esc(g.tag)}</h1>
  ${tabs(['讲义','讲解视频','思维导图'],t,'material')}${html}
  <div class="row wrap">${btn('重做错题','retry('+focusTopic+')')+btn(variantLabel(),'variant(this,'+focusTopic+')','')+btn('问学衡','assistantPage()','link')}</div>
- <h2>关联错题</h2>${g.items.map(item=>`<details class="card"><summary>${esc(item.exam)} · 第 ${item.number} 题</summary><h3>${esc(item.q.title)}</h3><p class="bad">误选　${esc(formatOptionText(item.q,item.choice))}</p><p class="good">正确　${esc(formatOptionText(item.q,item.q.answer))}</p><p class="note">${esc(item.q.why)}</p></details>`).join('')}</div>`,3)
+ <h2>关联错题</h2>${g.items.map(item=>`<details class="card"><summary>${esc(item.exam)} · 第 ${item.number} 题</summary><h3>${esc(item.q.title)}</h3>${isValidAns(item.choice)?`<p class="bad">误选　${esc(formatOptionText(item.q,item.choice))}</p>`:'<p class="muted">作答　未作答</p>'}<p class="good">正确　${esc(formatOptionText(item.q,item.q.answer))}</p><p class="note">${esc(item.q.why)}</p></details>`).join('')}</div>`,3)
  if(t==1&&videoState?.status==='succeeded'&&isSafeHttps(videoState.url)){
   const mount=$('moviePlayer')
   if(mount){

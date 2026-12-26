@@ -968,6 +968,14 @@ details[open]>summary.q-summary .q-meta-row>span::before{transform:rotate(90deg)
   margin-bottom:6px;
 }
 .q-meta-row>span{min-width:0;overflow-wrap:anywhere}
+.q-breakdown{
+  display:block;
+  font-size:12px;
+  font-weight:500;
+  color:var(--g);
+  margin:0 0 6px;
+  overflow-wrap:anywhere;
+}
 .q-option-row{
   display:flex;
   align-items:flex-start;
@@ -980,6 +988,16 @@ details[open]>summary.q-summary .q-meta-row>span::before{transform:rotate(90deg)
 .q-option-row:last-of-type{border-bottom:none}
 .q-option-row span{min-width:0;flex:1;overflow-wrap:anywhere}
 .q-option-row b{flex-shrink:0;white-space:nowrap}
+.q-unanswered-row{
+  margin-top:4px;
+  padding:6px 8px;
+  border-top:1px dashed #cbd5e1;
+  border-bottom:none;
+  border-radius:8px;
+  background:#f8fafc;
+  color:#475569;
+  font-size:13px;
+}
 
 .publish-summary{
   display:flex;

@@ -252,6 +252,8 @@ def main():
                                 },
                             ],
                             "counts": [2, 1, 1],
+                            "wrongCounts": [0, 1, 0],
+                            "unansweredCounts": [0, 0, 1],
                             "endAt": int(time.time()) + 1800,
                             "expired": False,
                         },
@@ -270,6 +272,18 @@ def main():
             body_teacher = page.inner_text("body")
             assert "知识点汇总" in body_teacher, "教师分析缺少知识点汇总区域"
             assert "逐题正确率" in body_teacher, "教师分析缺少逐题正确率标题"
+            # 校验 wrongCounts / unansweredCounts 统计展示与逐题未作答行
+            breakdowns = page.locator(".q-breakdown")
+            assert breakdowns.count() == 3, f"逐题正确率应有 3 条 .q-breakdown，实际: {breakdowns.count()}"
+            assert "正确 1 · 答错 0 · 未作答 1" in breakdowns.nth(2).inner_text(), (
+                f"第 3 题正确/答错/未作答汇总不正确: {breakdowns.nth(2).inner_text()!r}"
+            )
+            page.locator("details", has_text="第 3 题").locator("summary").click()
+            page.wait_for_timeout(100)
+            unans_row = page.locator("details", has_text="第 3 题").locator(".q-unanswered-row")
+            assert unans_row.count() == 1 and "未作答" in unans_row.inner_text() and "1人" in unans_row.inner_text(), (
+                f"第 3 题缺少未作答统计行: {unans_row.inner_text() if unans_row.count() else 'MISSING'!r}"
+            )
             topic_rows = page.locator(".topic-summary-row")
             assert topic_rows.count() == 2, f"知识点汇总应按 tag 去重为 2 行，实际: {topic_rows.count()}"
             assert "Activity 生命周期" in topic_rows.first.inner_text() and "2 题" in topic_rows.first.inner_text(), (
@@ -1186,9 +1200,103 @@ def main():
             v2_page.locator("details summary").first.click()
             v2_page.wait_for_timeout(100)
             space_txt = v2_page.inner_text("body")
-            assert "未作答" in space_txt and "undefined" not in space_txt, f"学习空间 null choice 显示异常: {space_txt[:300]!r}"
+            assert "作答\u3000未作答" in space_txt, f"学习空间 null choice 应显示“作答　未作答”: {space_txt[:400]!r}"
+            assert "误选\u3000未作答" not in space_txt, f"学习空间 null choice 不应显示“误选　未作答”: {space_txt[:400]!r}"
+            assert "undefined" not in space_txt, f"学习空间 null choice 出现 undefined: {space_txt[:300]!r}"
             v2_page.unroute("**/lesson", mock_lesson_null_choice)
             v2_page.unroute("**/study", mock_study_null_choice)
+
+            # 10f) Round 2.1 对齐：首次限时全 null revision:0 草稿提示 + 不覆盖本地草稿 + 允许含 null/全 null 正式交卷
+            v2_dialogs = []
+            # 新开独立页面以便精确捕获 confirm 文案
+            v21_page = context.new_page()
+            v21_page.set_default_timeout(5000)
+            v21_page.on("pageerror", lambda e: errors.append(f"v21 pageerror: {e}"))
+            v21_page.on("dialog", lambda d: (v2_dialogs.append(d.message), d.accept()))
+            v21_page.goto(URL)
+            v21_page.wait_for_selector(".hero")
+
+            timed_end_21 = int(time.time()) + 600
+            def mock_paper_auto_null_draft(route):
+                route.fulfill(
+                    status=200,
+                    content_type="application/json; charset=utf-8",
+                    body=json.dumps(
+                        {
+                            "qs": [
+                                {"title": "对齐题 1（全空草稿与未答交卷）", "options": ["选项 A", "选项 B", "选项 C", "选项 D"]},
+                                {"title": "对齐题 2（允许部分或全部未作答交卷）", "options": ["选项 A", "选项 B", "选项 C", "选项 D"]},
+                            ],
+                            "now": int(time.time()),
+                            "endAt": timed_end_21,
+                            "active": 1,
+                            "expired": False,
+                            "draft": {"answers": [None, None], "revision": 0, "updatedAt": int(time.time())},
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
+
+            submitted_payloads = []
+            def mock_submit_capture(route):
+                submitted_payloads.append(route.request.post_data_json)
+                route.fulfill(status=200, content_type="application/json; charset=utf-8", body="{}")
+
+            v21_page.route("**/paper", mock_paper_auto_null_draft)
+            v21_page.evaluate("openPaper(910, true)")
+            v21_page.wait_for_selector(".sync-bar")
+            sync_txt = v21_page.locator(".sync-bar").inner_text()
+            assert "已进入限时作答，选择后自动同步" in sync_txt, f"全 null revision:0 草稿提示异常: {sync_txt!r}"
+            assert "已从云端恢复草稿" not in sync_txt and "已与云端保持同步" not in sync_txt, (
+                f"全 null revision:0 草稿不应误报已恢复/已同步: {sync_txt!r}"
+            )
+            check_viewports(v21_page, "exam-v21-auto-draft")
+            check_viewports(v21_page, "exam-v21-auto-draft-landscape", LANDSCAPE_VIEWPORTS)
+            check_zoom_130(v21_page, "exam-v21-auto-draft")
+
+            # 验证全 null revision:0 不会覆盖非空本地草稿
+            v21_page.evaluate(
+                """() => {
+                    const k = key();
+                    localStorage.setItem(k, JSON.stringify([1, null]));
+                }"""
+            )
+            v21_page.evaluate("openPaper(910, true)")
+            v21_page.wait_for_selector(".choice")
+            kept_local = v21_page.evaluate("() => A")
+            assert kept_local == [1, None], f"全 null revision:0 不应覆盖非空本地草稿: {kept_local!r}"
+
+            # 1) 部分未作答（1 题未答）交卷：确认文案含“还有 1 道题未作答，未答题不得分”，请求含 null
+            v21_page.route("**/submit", mock_submit_capture)
+            v21_page.evaluate("index = 1; question()")
+            v21_page.wait_for_selector("text=提交试卷")
+            v2_dialogs.clear()
+            click_text(v21_page, "提交试卷")
+            v21_page.wait_for_timeout(350)
+            assert any("还有 1 道题未作答，未答题不得分" in m for m in v2_dialogs), (
+                f"部分未作答交卷缺少确认提示: {v2_dialogs!r}"
+            )
+            assert len(submitted_payloads) == 1 and submitted_payloads[0].get("answers") == [1, None], (
+                f"部分未作答 POST /submit 载荷不符: {submitted_payloads!r}"
+            )
+
+            # 2) 全部未作答（[null, null]）正式交卷：确认文案含“还有 2 道题未作答，未答题不得分”，请求允许全 null
+            v21_page.evaluate("openPaper(911, true)")
+            v21_page.wait_for_selector(".choice")
+            v21_page.evaluate("index = 1; question()")
+            v21_page.wait_for_selector("text=提交试卷")
+            v2_dialogs.clear()
+            click_text(v21_page, "提交试卷")
+            v21_page.wait_for_timeout(350)
+            assert any("还有 2 道题未作答，未答题不得分" in m for m in v2_dialogs), (
+                f"全空交卷缺少确认提示: {v2_dialogs!r}"
+            )
+            assert len(submitted_payloads) == 2 and submitted_payloads[1].get("answers") == [None, None], (
+                f"全空正式交卷 POST /submit 载荷不符: {submitted_payloads!r}"
+            )
+            v21_page.unroute("**/submit", mock_submit_capture)
+            v21_page.unroute("**/paper", mock_paper_auto_null_draft)
+            v21_page.close()
             v2_page.close()
 
             assert not errors, f"检测到未捕获前端错误: {errors}"
