@@ -1,0 +1,809 @@
+"""移动端 UI 与前端契约回归测试（隔离临时服务 + 零外网请求 + 高清截图）。"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+from playwright.sync_api import sync_playwright
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+os.chdir(ROOT)
+
+PREVIEW_DIR = ROOT / "preview"
+PREVIEW_DIR.mkdir(exist_ok=True)
+_env_artifact = os.environ.get("ZH_ARTIFACT_DIR", "").strip()
+ARTIFACT_DIR = pathlib.Path(_env_artifact) if _env_artifact else None
+if ARTIFACT_DIR:
+    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+
+PORT = 18767
+URL = f"http://127.0.0.1:{PORT}"
+XSS_PAYLOAD = '<img src=x onerror="window.__xss=1">'
+VIEWPORTS = [(360, 800), (390, 844), (430, 932)]
+
+LONG_STEM_QS = [
+    {
+        "tag": "超长生命周期状态切换与进程重建知识点",
+        "title": (
+            "在 Android 移动应用开发场景中，当用户正在填写一份包含多道复杂表单项的在线测验页面，"
+            "此时系统由于后台内存紧张触发配置变更与进程重建，并在恢复后重新绑定 ViewModel 与 "
+            "SavedStateHandle。下列哪项关于生命周期回调顺序与状态持久化策略的描述最为准确？"
+        ),
+        "options": [
+            "系统在销毁前会依次调用 onPause、onStop、onSaveInstanceState 与 onDestroy，重建后可通过 Bundle 恢复轻量级 UI 状态",
+            "系统会直接跳过 onSaveInstanceState，仅在主线程中通过 static 全局变量保存所有 Activity 引用与表单草稿",
+            "系统在任何屏幕旋转场景下均不会触发 Activity 重建，也不需要区分临时界面状态与持久化业务数据",
+            "只要在清单文件中添加 INTERNET 权限，系统就会自动把全部页面输入框内容同步保存到本地 SQLite 数据库",
+        ],
+        "answer": 0,
+        "why": "onSaveInstanceState 适合保存可序列化的轻量 UI 状态，配合重建时的恢复流程可避免表单进度丢失。",
+    },
+    {
+        "tag": "跨页面 Intent 参数校验与安全导航",
+        "title": (
+            "从课程考试大厅跳转至具体试卷作答页时，如果目标 Activity 需要校验传入的试卷编号、"
+            "用户会话状态以及是否来自原生 WebView 容器，下列哪种参数传递与校验方式最稳妥？"
+        ),
+        "options": [
+            "使用显式 Intent 与 putExtra 传递受控编号，并在目标页校验范围、权限及默认值后再加载数据",
+            "把明文密码与全部试题标准答案直接拼接到 URL 查询字符串里，通过隐式 Intent 广播给全系统",
+            "依赖静态可变字段在页面之间传值，不对空值、越界编号或未登录状态做任何容错判断",
+            "在 UI 点击事件回调中直接执行同步阻塞网络请求，等服务器返回后再构造页面布局",
+        ],
+        "answer": 0,
+        "why": "显式 Intent 配合受控参数校验可以避免非法编号、越权访问和空值崩溃。",
+    },
+    {
+        "tag": "网络线程切换与移动端离线容错",
+        "title": (
+            "在移动考场弱网或断网环境下，客户端请求服务端提交答案时可能出现超时、重复点击或"
+            "非 JSON 错误响应。为了保证交互可靠性与零重复交卷，下列哪组做法最合理？"
+        ),
+        "options": [
+            "禁用提交按钮并加在途锁、在本地保留草稿直到确认成功、对网络异常给出可读提示与重试入口",
+            "允许用户在等待期间反复触发提交请求，无论是否收到成功响应都立即清空本地草稿",
+            "把所有 HTTP 错误静默吞掉并在界面上伪造提交成功提示，避免打断当前操作流程",
+            "直接在主线程使用无限循环阻塞等待网络恢复，直到拿到 JSON 响应才刷新按钮状态",
+        ],
+        "answer": 0,
+        "why": "在途锁、草稿保留与真实错误提示能防止重复交卷并避免丢失用户作答。",
+    },
+]
+
+
+def wait_server(timeout=10.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"{URL}/mode", timeout=1) as r:
+                if r.status == 200:
+                    return
+        except Exception:
+            time.sleep(0.15)
+    raise RuntimeError("测试服务启动超时")
+
+
+def wait_overflow_free(page, label):
+    page.wait_for_timeout(140)
+    sw, iw = page.evaluate("() => [document.body.scrollWidth, window.innerWidth]")
+    assert sw <= iw, f"[{label}] 出现横向溢出: scrollWidth={sw} > innerWidth={iw}"
+
+
+def check_viewports(page, label, viewports=VIEWPORTS):
+    orig = page.viewport_size
+    for w, h in viewports:
+        page.set_viewport_size({"width": w, "height": h})
+        wait_overflow_free(page, f"{label}@{w}x{h}")
+    if orig:
+        page.set_viewport_size(orig)
+        page.wait_for_timeout(100)
+
+
+def save_shot(page, filename):
+    page.wait_for_timeout(200)
+    assert page.evaluate("document.body.scrollWidth <= innerWidth"), f"截图前横向溢出: {filename}"
+    p1 = PREVIEW_DIR / filename
+    page.screenshot(path=str(p1), full_page=False, animations="allow")
+    if ARTIFACT_DIR:
+        (ARTIFACT_DIR / filename).write_bytes(p1.read_bytes())
+
+
+def click_text(page, text):
+    page.get_by_text(text, exact=True).first.click()
+
+
+def login_demo(page, role_label):
+    page.wait_for_selector(".form")
+    click_text(page, role_label)
+    click_text(page, "获取验证码")
+    page.wait_for_function("document.getElementById('otp').value.length === 6")
+    page.locator("#signin").click()
+    page.wait_for_selector(".hero")
+
+
+def logout_demo(page):
+    click_text(page, "我的")
+    click_text(page, "退出登录")
+    page.wait_for_selector(".form")
+
+
+def assert_no_xss(page, label):
+    xss = page.evaluate("() => window.__xss")
+    assert xss is None, f"[{label}] 检测到 XSS 执行: window.__xss={xss!r}"
+    bad_img = page.locator("img[src='x']").count()
+    assert bad_img == 0, f"[{label}] 检测到未转义的 <img> 标签"
+
+
+def main():
+    with tempfile.TemporaryDirectory() as td, sync_playwright() as pw:
+        env = dict(os.environ, EXAM_DB=os.path.join(td, "mobile.db"), EXAM_PORT=str(PORT))
+        proc = subprocess.Popen(
+            [sys.executable, "server.py", "--demo"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            wait_server()
+            browser = pw.chromium.launch(channel="msedge")
+            context = browser.new_context(
+                viewport={"width": 390, "height": 844},
+                device_scale_factor=2,
+            )
+            # 拦截所有非本机外部网络请求，确保零外网调用
+            def guard_external(route):
+                url = route.request.url
+                if url.startswith("http://127.0.0.1:") or url.startswith("data:") or url.startswith("blob:"):
+                    route.continue_()
+                else:
+                    route.abort()
+
+            context.route("**/*", guard_external)
+
+            page = context.new_page()
+            page.set_default_timeout(5000)
+            errors = []
+            page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+            dialog_messages = []
+            page.on("dialog", lambda d: (dialog_messages.append(d.message), d.accept()))
+
+            # --- 1. 登录页多视口检查 ---
+            page.goto(URL)
+            page.wait_for_selector(".form")
+            check_viewports(page, "login")
+
+            # --- 2. 教师发布一份含超长题干/选项的试卷，并验收考情分析 ---
+            login_demo(page, "教师")
+            check_viewports(page, "teacher-hall")
+
+            long_paper_res = page.evaluate(
+                """async (qs) => {
+                    const r = await fetch('/publish', {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({
+                            title: '移动端超长题干与防重交卷验收测验',
+                            grade: '软件工程一班',
+                            start: 0,
+                            qs
+                        })
+                    });
+                    return {status: r.status, body: await r.json()};
+                }""",
+                LONG_STEM_QS,
+            )
+            assert long_paper_res["status"] == 200, f"发布长题干试卷失败: {long_paper_res}"
+            long_paper_id = long_paper_res["body"]["id"]
+
+            # Mock /analysis 验证 score === null 不计入平均分和 0-59 分段，且“未交卷”筛选准确
+            def mock_analysis(route):
+                route.fulfill(
+                    status=200,
+                    content_type="application/json; charset=utf-8",
+                    body=json.dumps(
+                        {
+                            "rows": [
+                                {"name": "演示学生甲", "score": 100, "stamp": "2026-12-26 10:00:00", "answers": [0, 0]},
+                                {"name": "演示学生乙", "score": 50, "stamp": "2026-12-26 10:05:00", "answers": [0, 1]},
+                                {"name": "未交卷同学A", "score": None, "stamp": None},
+                                {"name": "未交卷同学B", "score": None, "stamp": None},
+                            ],
+                            "qs": [
+                                {
+                                    "tag": "生命周期状态恢复与长题干展示测试知识点",
+                                    "title": "这是一段用于验收教师端窄屏换行的较长题干文本，验证选项和正确率在 360px 宽度下不会横向溢出。",
+                                    "options": ["选项一：保存轻量状态", "选项二：跳过保存", "选项三：清空数据", "选项四：忽略生命周期"],
+                                    "answer": 0,
+                                    "why": "只按已交卷人数统计平均分与正确率。",
+                                },
+                                {
+                                    "tag": "Intent 参数校验",
+                                    "title": "跳转试卷页面时应如何校验传入编号？",
+                                    "options": ["显式 Intent 并校验", "忽略校验", "写入 URL 密码", "直接阻塞主线程"],
+                                    "answer": 0,
+                                    "why": "校验编号与权限可防止越权访问。",
+                                },
+                            ],
+                            "counts": [2, 1],
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
+
+            page.route("**/analysis", mock_analysis)
+            click_text(page, "考情分析")
+            page.wait_for_selector(".ring")
+            page.wait_for_timeout(1200)
+            check_viewports(page, "teacher-analysis")
+
+            dash_text = page.locator(".dash").inner_text()
+            assert "75" in dash_text, f"平均分应严格为已交卷均值 75 分，实际: {dash_text!r}"
+            assert "2 / 4" in dash_text, f"交卷/应考应为 2 / 4，实际: {dash_text!r}"
+            band_0_59 = page.locator(".bars button").first.inner_text()
+            assert band_0_59.strip().startswith("1"), f"0–59 分段不应包含未交卷学生(应为 1)，实际: {band_0_59!r}"
+
+            # 点击“未交卷”筛选，验证只显示 2 名未交卷同学
+            unsub_btn = page.get_by_role("button", name="未交卷").first
+            if unsub_btn.count() == 0:
+                unsub_btn = page.locator(".roster-chip", has_text="未交卷").first
+            unsub_btn.click()
+            page.wait_for_timeout(120)
+            roster_text = page.locator("#roster").inner_text()
+            assert "未交卷同学A" in roster_text and "未交卷同学B" in roster_text, f"未交卷筛选缺少学生: {roster_text!r}"
+            assert "演示学生甲" not in roster_text and "演示学生乙" not in roster_text, f"未交卷筛选误含已交卷学生: {roster_text!r}"
+            save_shot(page, "mobile-teacher-390.png")
+
+            page.unroute("**/analysis", mock_analysis)
+            logout_demo(page)
+
+            # --- 3. 管理员 /state.setup 显示与隐藏契约 ---
+            def make_setup_route(include_setup):
+                def _handler(route):
+                    resp = route.fetch()
+                    data = resp.json()
+                    if include_setup:
+                        data["setup"] = {
+                            "mailConfigured": True,
+                            "teacherCount": 2,
+                            "classCount": 2,
+                        }
+                    else:
+                        data.pop("setup", None)
+                    route.fulfill(
+                        status=resp.status,
+                        content_type="application/json; charset=utf-8",
+                        body=json.dumps(data, ensure_ascii=False),
+                    )
+                return _handler
+
+            setup_on = make_setup_route(True)
+            page.route("**/state", setup_on)
+            login_demo(page, "管理员")
+            check_viewports(page, "admin-setup")
+            admin_body = page.inner_text("body")
+            assert "未实测收信" in admin_body, f"管理员端应显示“未实测收信”提示: {admin_body[:400]!r}"
+            assert "2" in admin_body and page.locator(".setup-grid").count() > 0, "管理员配置状态卡片未渲染"
+            page.locator(".setup-grid").scroll_into_view_if_needed()
+            page.wait_for_timeout(150)
+            save_shot(page, "mobile-admin-setup-390.png")
+
+            # 省略 setup 时必须彻底隐藏该卡片
+            page.unroute("**/state", setup_on)
+            setup_off = make_setup_route(False)
+            page.route("**/state", setup_off)
+            click_text(page, "刷新")
+            page.wait_for_timeout(200)
+            assert page.locator(".setup-grid").count() == 0, "未返回 setup 时应隐藏配置状态卡片"
+            assert "未实测收信" not in page.inner_text("body"), "未返回 setup 时不应显示未实测收信文案"
+            page.unroute("**/state", setup_off)
+            logout_demo(page)
+
+            # --- 4. 学生考试流程：超长题干换行、答题卡跳转、草稿恢复、隐藏底栏、防双击重复交卷 ---
+            login_demo(page, "学生")
+            check_viewports(page, "student-hall")
+
+            # 打开刚刚发布的超长题干试卷
+            page.evaluate(f"openPaper({long_paper_id}, true)")
+            page.wait_for_selector(".choice")
+            assert page.locator("nav:visible").count() == 0, "考试期间必须隐藏底部导航栏"
+            check_viewports(page, "exam-long-stem")
+
+            # 选择第 1 题答案，使用答题卡跳转到第 3 题，再跳回第 2 题
+            page.locator(".choice").first.click()
+            page.locator(".answer-btn", has_text="3").first.click()
+            page.wait_for_timeout(120)
+            assert "3 / 3" in page.inner_text("body"), "答题卡跳转第 3 题失败"
+            page.locator(".answer-btn", has_text="2").first.click()
+            page.wait_for_timeout(120)
+            assert "2 / 3" in page.inner_text("body"), "答题卡跳转第 2 题失败"
+
+            # 刷新页面验证草稿恢复（第 1 题已答，自动回到第 2 题）
+            page.reload()
+            page.wait_for_selector(".hero")
+            page.evaluate(f"openPaper({long_paper_id}, true)")
+            page.wait_for_selector(".choice")
+            assert "2 / 3" in page.inner_text("body"), "刷新后草稿未能恢复至第 2 题"
+            assert page.locator(".draft-banner").count() > 0, "草稿恢复后应显示草稿提示条 .draft-banner"
+            save_shot(page, "mobile-exam-390.png")
+
+            # 作答第 2、3 题并测试双击提交保护（拦截 POST /submit 并计数）
+            page.locator(".choice").first.click()
+            click_text(page, "下一题 →")
+            page.locator(".choice").first.click()
+
+            submit_count = []
+
+            def intercept_submit(route):
+                submit_count.append(route.request.url)
+                time.sleep(0.35)
+                resp = route.fetch()
+                route.fulfill(
+                    status=resp.status,
+                    content_type="application/json; charset=utf-8",
+                    body=resp.body(),
+                )
+
+            page.route("**/submit", intercept_submit)
+            submit_btn = page.get_by_text("提交试卷", exact=True).first
+            submit_btn.evaluate("el => { el.click(); el.click(); }")
+            page.wait_for_selector("text=100 分")
+            assert len(submit_count) == 1, f"防双击提交失败: POST /submit 实际发送 {len(submit_count)} 次"
+            page.unroute("**/submit", intercept_submit)
+
+            # --- 5. 知识图谱：拖拽不误触、长名称边界/不遮挡中心、刷新持久化、账号隔离、重置位置 ---
+            click_text(page, "成绩复盘")
+            page.wait_for_selector("#graph .node")
+            check_viewports(page, "student-graph")
+
+            # 记录初始焦点标题与非当前选中节点（第 2 个 node）
+            node_idx = 1 if page.locator("#graph .node").count() > 1 else 0
+            initial_focus = page.locator("#focus h3").inner_text().strip()
+            target_node = page.locator("#graph .node").nth(node_idx)
+            node_label = target_node.get_attribute("title") or target_node.inner_text().strip()
+            assert node_label != initial_focus, "需要选取非当前焦点的节点验证拖拽不误触"
+
+            b0 = target_node.bounding_box()
+            sx, sy = b0["x"] + b0["width"] / 2, b0["y"] + b0["height"] / 2
+            dx_move = -35 if sx > 220 else 45
+            dy_move = 24
+            page.mouse.move(sx, sy)
+            page.mouse.down()
+            page.mouse.move(sx + dx_move, sy + dy_move, steps=8)
+            page.mouse.up()
+            page.wait_for_timeout(150)
+
+            b1 = target_node.bounding_box()
+            moved_dist = ((b1["x"] - b0["x"]) ** 2 + (b1["y"] - b0["y"]) ** 2) ** 0.5
+            assert moved_dist > 15, f"拖拽节点后位置变化过小: {moved_dist:.1f}px"
+            after_drag_focus = page.locator("#focus h3").inner_text().strip()
+            assert after_drag_focus == initial_focus, f"拖拽后误触切换了焦点: {initial_focus!r} -> {after_drag_focus!r}"
+
+            # 刷新页面验证位置持久化
+            page.reload()
+            page.wait_for_selector(".hero")
+            click_text(page, "成绩复盘")
+            page.wait_for_selector("#graph .node")
+            b_reload = page.locator("#graph .node").nth(node_idx).bounding_box()
+            assert abs(b_reload["x"] - b1["x"]) < 8 and abs(b_reload["y"] - b1["y"]) < 8, (
+                f"刷新后图谱节点位置未持久化: before={b1}, after={b_reload}"
+            )
+
+            # 点击“重置位置”验证回到初始位置附近
+            click_text(page, "重置位置")
+            page.wait_for_timeout(160)
+            b_reset = page.locator("#graph .node").nth(node_idx).bounding_box()
+            assert abs(b_reset["x"] - b0["x"]) < 10 and abs(b_reset["y"] - b0["y"]) < 10, (
+                f"重置位置后未回到初始坐标附近: orig={b0}, reset={b_reset}"
+            )
+
+            # 再次拖拽并切换到另一个学生账号验证隔离
+            b_before_iso = page.locator("#graph .node").nth(node_idx).bounding_box()
+            ix, iy = b_before_iso["x"] + b_before_iso["width"] / 2, b_before_iso["y"] + b_before_iso["height"] / 2
+            page.mouse.move(ix, iy)
+            page.mouse.down()
+            page.mouse.move(ix + (45 if ix < 220 else -45), iy + 18, steps=8)
+            page.mouse.up()
+            page.wait_for_timeout(120)
+            b_dragged_iso = page.locator("#graph .node").nth(node_idx).bounding_box()
+
+            # 切换为另一位学生身份（mock /state.user，避免演示模式白名单限制），验证不继承前一账号的位置
+            def mock_other_student(route):
+                resp = route.fetch()
+                data = resp.json()
+                data["user"] = "demo1@dlmu.edu.cn"
+                data["name"] = "同学 01"
+                route.fulfill(
+                    status=resp.status,
+                    content_type="application/json; charset=utf-8",
+                    body=json.dumps(data, ensure_ascii=False),
+                )
+
+            page.route("**/state", mock_other_student)
+            page.reload()
+            page.wait_for_selector(".hero")
+            click_text(page, "成绩复盘")
+            page.wait_for_selector("#graph .node")
+            b_other = page.locator("#graph .node").nth(node_idx).bounding_box()
+            assert abs(b_other["x"] - b0["x"]) < 10 and abs(b_other["y"] - b0["y"]) < 10, (
+                f"切换学生账号后不应继承上一账号图谱位置: default={b0}, other={b_other}"
+            )
+            assert abs(b_other["x"] - b_dragged_iso["x"]) > 15 or abs(b_other["y"] - b_dragged_iso["y"]) > 10, (
+                f"切换学生账号后位置仍停留在前一账号拖拽位置: dragged={b_dragged_iso}, other={b_other}"
+            )
+            graph_keys = page.evaluate(
+                "() => Object.keys(localStorage).filter(k => k.startsWith('zh-graph-v1:'))"
+            )
+            assert any("student@dlmu.edu.cn" in k for k in graph_keys), f"缺少 student 图谱位置 key: {graph_keys}"
+            assert not any("demo1@dlmu.edu.cn" in k for k in graph_keys), f"demo1 不应继承图谱位置 key: {graph_keys}"
+            page.unroute("**/state", mock_other_student)
+            page.reload()
+            page.wait_for_selector(".hero")
+            long_topics = [
+                "Android Activity 生命周期与进程重建状态恢复",
+                "Intent 显式隐式传参与跨组件安全校验策略",
+                "SQLite 本地数据持久化与事务并发控制机制",
+                "LinearLayout 与 ConstraintLayout 复杂嵌套排版",
+                "移动端弱网重试与异步线程池调度优化",
+                "WebView 原生桥接协议与前端 XSS 防护实践",
+            ]
+
+            def mock_long_study(route):
+                groups = [
+                    {
+                        "tag": tag,
+                        "items": [
+                            {
+                                "paper": 1,
+                                "exam": "阶段测验",
+                                "number": i + 1,
+                                "choice": 1,
+                                "q": {
+                                    "tag": tag,
+                                    "title": "模拟错题",
+                                    "options": ["A", "B", "C", "D"],
+                                    "answer": 0,
+                                    "why": "演示长知识点名称防重叠与边界约束。",
+                                },
+                            }
+                        ],
+                    }
+                    for i, tag in enumerate(long_topics)
+                ]
+                route.fulfill(
+                    status=200,
+                    content_type="application/json; charset=utf-8",
+                    body=json.dumps({"groups": groups, "history": {}}, ensure_ascii=False),
+                )
+
+            page.route("**/study", mock_long_study)
+            click_text(page, "成绩复盘")
+            page.wait_for_selector("#graph .node")
+            check_viewports(page, "graph-long-topics")
+
+            # 在 390×844 下断言所有节点都在 #graph 容器边界内且不重叠中心 hub
+            geometry = page.evaluate(
+                """() => {
+                    const g = document.getElementById('graph').getBoundingClientRect();
+                    const hub = document.querySelector('#graph .hub').getBoundingClientRect();
+                    const nodes = [...document.querySelectorAll('#graph .node')].map(el => {
+                        const r = el.getBoundingClientRect();
+                        return {
+                            label: el.title,
+                            left: r.left - g.left,
+                            right: r.right - g.left,
+                            top: r.top - g.top,
+                            bottom: r.bottom - g.top,
+                            gw: g.width,
+                            gh: g.height,
+                            distHub: Math.hypot((r.left + r.width/2) - (hub.left + hub.width/2), (r.top + r.height/2) - (hub.top + hub.height/2)),
+                            minHubDist: (r.width + hub.width) / 2 * 0.85,
+                        };
+                    });
+                    return nodes;
+                }"""
+            )
+            for item in geometry:
+                assert item["left"] >= -2 and item["right"] <= item["gw"] + 2, f"节点横向越界: {item}"
+                assert item["top"] >= -2 and item["bottom"] <= item["gh"] + 2, f"节点纵向越界: {item}"
+                assert item["distHub"] >= item["minHubDist"], f"节点遮挡中心枢纽: {item}"
+            save_shot(page, "mobile-graph-390.png")
+            page.unroute("**/study", mock_long_study)
+
+            # --- 6. 学习空间 /lesson 错误重试、AI source 显示、XSS 防护 ---
+            lesson_calls = []
+
+            def mock_lesson(route):
+                lesson_calls.append(route.request.post_data_json)
+                if len(lesson_calls) == 1:
+                    route.fulfill(
+                        status=502,
+                        content_type="application/json; charset=utf-8",
+                        body=json.dumps({"error": "模拟模型服务暂时不可用"}, ensure_ascii=False),
+                    )
+                else:
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json; charset=utf-8",
+                        body=json.dumps(
+                            {
+                                "lesson": {
+                                    "lecture": f"这是讲义正文，含 XSS 测试 {XSS_PAYLOAD}",
+                                    "diagnosis": f"诊断说明 {XSS_PAYLOAD}",
+                                    "script": "开场｜复习重点分镜脚本",
+                                    "source": "AI 生成 · 请核对",
+                                    "branches": [
+                                        {"label": "核心概念", "detail": f"分支详情 {XSS_PAYLOAD}"},
+                                        {"label": "易错点", "detail": "注意区分生命周期回调顺序。"},
+                                    ],
+                                },
+                                "hasTask": False,
+                            },
+                            ensure_ascii=False,
+                        ),
+                    )
+
+            page.route("**/lesson", mock_lesson)
+            click_text(page, "学习空间")
+            page.locator(".topicCard").first.click()
+            page.wait_for_selector(".status-error")
+            assert "模拟模型服务暂时不可用" in page.inner_text("body"), "学习空间未展示真实后端错误"
+            click_text(page, "重试")
+            page.wait_for_selector("text=AI 生成 · 请核对")
+            assert_no_xss(page, "lesson-xss")
+            page.unroute("**/lesson", mock_lesson)
+
+            # --- 7. 讲解视频 tab：首次创建需 confirm，查询不重建，全状态展示与仅 https:// video ---
+            # 启用 models.video 以便展示视频按钮
+            def mock_state_video(route):
+                resp = route.fetch()
+                data = resp.json()
+                data["models"]["video"] = True
+                route.fulfill(
+                    status=resp.status,
+                    content_type="application/json; charset=utf-8",
+                    body=json.dumps(data, ensure_ascii=False),
+                )
+
+            page.route("**/state", mock_state_video)
+            click_text(page, "学习空间")
+            page.wait_for_selector(".topicCard")
+            # 刷新 state 获取 models.video = true
+            page.evaluate("refresh()")
+            page.wait_for_timeout(120)
+
+            def mock_lesson_for_video(route):
+                route.fulfill(
+                    status=200,
+                    content_type="application/json; charset=utf-8",
+                    body=json.dumps(
+                        {
+                            "lesson": {
+                                "lecture": "讲义内容",
+                                "script": "镜头 1｜回顾重点",
+                                "source": "本地整理",
+                                "branches": [{"label": "分支1", "detail": "说明1"}],
+                            },
+                            "hasTask": False,
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
+
+            page.route("**/lesson", mock_lesson_for_video)
+            page.locator(".topicCard").first.click()
+            page.wait_for_selector("text=讲解视频")
+            click_text(page, "讲解视频")
+
+            video_seq = [
+                {"status": "submitted"},
+                {"status": "queued"},
+                {"status": "running"},
+                {"status": "succeeded", "url": "http://insecure.local/bad.mp4"},
+                {"status": "failed"},
+                {"status": "expired"},
+                {"status": "cancelled"},
+                {"status": "succeeded", "url": "https://invalid.local/ok.mp4"},
+            ]
+            video_payloads = []
+
+            def mock_video(route):
+                body = route.request.post_data_json
+                video_payloads.append(body)
+                idx = min(len(video_payloads) - 1, len(video_seq) - 1)
+                route.fulfill(
+                    status=200,
+                    content_type="application/json; charset=utf-8",
+                    body=json.dumps(video_seq[idx], ensure_ascii=False),
+                )
+
+            page.route("**/video", mock_video)
+            dialog_messages.clear()
+
+            # 第 1 次点击创建：必须弹 confirm 且 confirmed === true
+            click_text(page, "使用 Seedance 生成视频")
+            page.wait_for_selector("#movie")
+            page.wait_for_timeout(100)
+            assert any("火山方舟" in m or "费用" in m for m in dialog_messages), f"首次生成视频缺少费用确认框: {dialog_messages}"
+            assert video_payloads[0].get("confirmed") is True, f"首次创建应传 confirmed:true: {video_payloads[0]}"
+            assert "已提交" in page.locator("#movie").inner_text(), f"submitted 状态文案缺失: {page.locator('#movie').inner_text()!r}"
+
+            # 后续查询：queued, running（必须 confirmed === false，且不弹 confirm）
+            for expected_text in ["排队中", "生成中"]:
+                d_before = len(dialog_messages)
+                click_text(page, "查询视频进度")
+                page.wait_for_timeout(100)
+                assert len(dialog_messages) == d_before, "查询进度不应再次弹出确认框"
+                assert video_payloads[-1].get("confirmed") is False, f"查询进度不应重建任务: {video_payloads[-1]}"
+                assert expected_text in page.locator("#movie").inner_text(), f"状态文案缺失: {expected_text}"
+
+            # http:// 不安全链接绝不能渲染 <video>
+            click_text(page, "查询视频进度")
+            page.wait_for_timeout(100)
+            assert page.locator("#movie video").count() == 0, "非 https:// 的视频地址禁止渲染 <video>"
+
+            # 重新模拟 hasTask=true 的状态流转校验 failed / expired / cancelled
+            for expected_label in ["失败", "已过期", "取消"]:
+                page.evaluate("resource.hasTask = true; material(1)")
+                click_text(page, "查询视频进度")
+                page.wait_for_timeout(100)
+                movie_txt = page.locator("#movie").inner_text()
+                assert expected_label in movie_txt, f"视频状态缺失 {expected_label!r}, 实际: {movie_txt!r}"
+
+            # succeeded + https:// 渲染 <video>（通过 MutationObserver 在离线 onerror 替换前捕获实际挂载的 src）
+            page.evaluate(
+                """() => {
+                    window.__mountedVideoSrcs = [];
+                    const obs = new MutationObserver(muts => {
+                        for (const m of muts) {
+                            for (const node of m.addedNodes) {
+                                if (node && node.tagName === 'VIDEO') {
+                                    window.__mountedVideoSrcs.push(node.getAttribute('src') || node.src);
+                                }
+                            }
+                        }
+                    });
+                    obs.observe(document.body, { childList: true, subtree: true });
+                    window.__videoObs = obs;
+                    resource.hasTask = true;
+                    material(1);
+                }"""
+            )
+            click_text(page, "查询视频进度")
+            page.wait_for_function("window.__mountedVideoSrcs.length > 0")
+            mounted_srcs = page.evaluate("() => { window.__videoObs.disconnect(); return window.__mountedVideoSrcs; }")
+            assert mounted_srcs == ["https://invalid.local/ok.mp4"], f"video src 不匹配: {mounted_srcs!r}"
+            # 验证离线视频加载失败时 onerror 能平滑降级显示错误卡片
+            page.wait_for_selector("#movie .status-error")
+
+            page.unroute("**/video", mock_video)
+            page.unroute("**/lesson", mock_lesson_for_video)
+            page.unroute("**/state", mock_state_video)
+
+            # --- 8. 学衡 /tutor：loading / error / retry、XSS、speechSynthesis 缺失降级 ---
+            tutor_calls = []
+
+            def mock_tutor(route):
+                tutor_calls.append(route.request.post_data_json)
+                if len(tutor_calls) == 1:
+                    route.fulfill(
+                        status=502,
+                        content_type="application/json; charset=utf-8",
+                        body=json.dumps({"error": "学衡接口模拟失败"}, ensure_ascii=False),
+                    )
+                else:
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json; charset=utf-8",
+                        body=json.dumps(
+                            {"text": f"学衡解答正文 {XSS_PAYLOAD}"},
+                            ensure_ascii=False,
+                        ),
+                    )
+
+            page.route("**/tutor", mock_tutor)
+            click_text(page, "学衡")
+            page.wait_for_selector("#prompt")
+            page.evaluate(
+                """() => {
+                    window.__sawActorThinking = false;
+                    window.__sawTutorLoading = false;
+                    const actor = document.getElementById('actor');
+                    const resp = document.getElementById('response');
+                    const obsA = new MutationObserver(() => {
+                        if (actor.classList.contains('actor-thinking')) window.__sawActorThinking = true;
+                    });
+                    const obsR = new MutationObserver(() => {
+                        if (resp.querySelector('.status-loading')) window.__sawTutorLoading = true;
+                    });
+                    obsA.observe(actor, { attributes: true, attributeFilter: ['class'] });
+                    obsR.observe(resp, { childList: true, subtree: true });
+                    window.__tutorObs = [obsA, obsR];
+                }"""
+            )
+            page.locator("#prompt").fill("请说明 onCreate 与 onStart 的区别")
+            page.locator("#askBtn").click()
+            page.wait_for_selector("#response .status-error")
+            saw_thinking, saw_loading = page.evaluate(
+                "() => { window.__tutorObs.forEach(o => o.disconnect()); return [window.__sawActorThinking, window.__sawTutorLoading]; }"
+            )
+            assert saw_thinking, "请求 /tutor 期间应添加 .actor-thinking"
+            assert saw_loading, "请求 /tutor 期间应展示 .status-loading 状态"
+            assert "学衡接口模拟失败" in page.locator("#response").inner_text(), "学衡错误文案未显示"
+            # 重试并校验重复相同问题及 XSS
+            page.locator("#response").get_by_text("重试", exact=True).click()
+            page.wait_for_selector("text=学衡解答正文")
+            assert len(tutor_calls) == 2 and tutor_calls[1].get("message") == tutor_calls[0].get("message"), (
+                f"重试未携带相同问题: {tutor_calls}"
+            )
+            assert_no_xss(page, "tutor-xss")
+
+            # 移除 speechSynthesis，验证点击朗读降级且文本完整保留
+            page.evaluate("delete window.speechSynthesis")
+            click_text(page, "朗读 / 停止")
+            page.wait_for_timeout(120)
+            assert "学衡解答正文" in page.locator("#response").inner_text(), "缺少 speechSynthesis 时正文必须保留"
+            page.unroute("**/tutor", mock_tutor)
+
+            # --- 9. Android WebView native=1 协议链接跳转验证 ---
+            native_page = context.new_page()
+            native_page.set_default_timeout(5000)
+            native_urls = []
+            cdp = context.new_cdp_session(native_page)
+            cdp.send("Page.enable")
+            cdp.send("Network.enable")
+
+            def record_nav(event):
+                u = event.get("url") or event.get("request", {}).get("url", "")
+                if u.startswith("examapp://"):
+                    native_urls.append(u)
+
+            cdp.on("Page.frameRequestedNavigation", record_nav)
+            cdp.on("Network.requestWillBeSent", record_nav)
+            native_page.on(
+                "requestfailed",
+                lambda req: native_urls.append(req.url) if req.url.startswith("examapp://") else None,
+            )
+
+            # 1) examapp://paper/<id>
+            native_page.goto(f"{URL}/?native=1")
+            native_page.wait_for_selector(".hero")
+            native_page.evaluate(f"openPaper({long_paper_id})")
+            native_page.wait_for_timeout(200)
+            assert any(u == f"examapp://paper/{long_paper_id}" for u in native_urls), (
+                f"未检测到 examapp://paper/{long_paper_id}，捕获到: {native_urls}"
+            )
+
+            # 2) examapp://home/0 (inPaper=true)
+            native_page.goto(f"{URL}/?native=1&paper={long_paper_id}")
+            native_page.wait_for_selector(".card")
+            native_page.evaluate("go(0)")
+            native_page.wait_for_timeout(200)
+            assert any(u == "examapp://home/0" for u in native_urls), (
+                f"未检测到 examapp://home/0，捕获到: {native_urls}"
+            )
+
+            # 3) examapp://logout
+            native_page.goto(f"{URL}/?native=1")
+            native_page.wait_for_selector(".hero")
+            native_page.evaluate("login()")
+            native_page.wait_for_timeout(200)
+            assert any(u == "examapp://logout" for u in native_urls), (
+                f"未检测到 examapp://logout，捕获到: {native_urls}"
+            )
+            native_page.close()
+
+            assert not errors, f"检测到未捕获前端错误: {errors}"
+            print("MOBILE UI PASS")
+            browser.close()
+        finally:
+            proc.terminate()
+            proc.wait()
+
+
+if __name__ == "__main__":
+    main()
