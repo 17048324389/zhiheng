@@ -9,6 +9,12 @@ function toast(s){
   clearTimeout(timer)
   timer=setTimeout(()=>{el.textContent=''},3400)
 }
+// 根据后端返回的 Unix 秒级时间戳校准本地时钟偏移，确保倒计时与服务端一致
+function syncClock(data){
+  if(data&&typeof data.now==='number'&&Number.isFinite(data.now)){
+    localOffset=data.now-Date.now()/1000
+  }
+}
 async function api(op,d={}){
   let r
   try{
@@ -23,6 +29,7 @@ async function api(op,d={}){
   }catch(_){
     throw Error('服务返回异常（HTTP '+r.status+'），请稍后重试')
   }
+  syncClock(x)
   if(x.login){demo=x.demo;login();throw Error('请重新登录')}
   if(x.error)throw Error(x.error)
   if(!r.ok)throw Error('请求失败（HTTP '+r.status+'），请稍后重试')
@@ -60,24 +67,32 @@ const svg=(key,n=23)=>`<svg width="${n}" height="${n}" viewBox="0 0 24 24" fill=
 const brand=`<div class="brand"><span class="logo">${svg('logo',26)}</span>知衡</div>`
 const now=()=>Date.now()/1000+localOffset
 const when=t=>t?new Date(t*1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'随时开考'
-function countdown(start){
-  const diff=Math.max(0,Math.ceil(start-now()))
-  if(diff<=0)return '即将开考'
+const isPaperExpired=p=>!!(p&&(p.expired||(p.endAt&&p.endAt<=now())))
+function countdown(target){
+  const diff=Math.max(0,Math.ceil(target-now()))
+  if(diff<=0)return '已到时'
   const d=Math.floor(diff/86400),h=Math.floor((diff%86400)/3600),m=Math.floor((diff%3600)/60),s=diff%60
   const pad=v=>String(v).padStart(2,'0')
   return d>0?`${d}天 ${pad(h)}:${pad(m)}:${pad(s)}`:`${pad(h)}:${pad(m)}:${pad(s)}`
 }
-function startCountdownTimer(future,onZero){
+// 每秒同步更新大厅/日程中的开考与截止倒计时，到点后自动刷新列表状态
+function startCountdownTimer(items,onZero){
   clearInterval(tabTimer)
-  if(!future.length)return
+  if(!items||!items.length)return
   tabTimer=setInterval(()=>{
-    const pills=document.querySelectorAll('[data-countdown]')
-    if(!pills.length){clearInterval(tabTimer);return}
+    const startPills=document.querySelectorAll('[data-countdown]')
+    const endPills=document.querySelectorAll('[data-end-countdown]')
+    if(!startPills.length&&!endPills.length){clearInterval(tabTimer);return}
     let expired=false
-    pills.forEach(el=>{
+    startPills.forEach(el=>{
       const target=+el.dataset.countdown
       if(target<=now())expired=true
       else el.textContent='距开考 '+countdown(target)
+    })
+    endPills.forEach(el=>{
+      const target=+el.dataset.endCountdown
+      if(target<=now())expired=true
+      else el.textContent='剩余 '+countdown(target)
     })
     if(expired){clearInterval(tabTimer);onZero()}
   },1000)
@@ -103,7 +118,7 @@ async function busy(el,action,label='请稍候…'){
 function login(adminMode=false){
   clearInterval(tabTimer)
   if(window.speechSynthesis?.speaking)speechSynthesis.cancel()
-  S=null;topic='Android';grade='';startAt='';groups=[];records={};draft=[];paperTitle='';training=null;focusTopic=0
+  S=null;topic='Android';grade='';startAt='';durationMinutes='';groups=[];records={};draft=[];paperTitle='';training=null;focusTopic=0
   if(native&&!params.has('login')){location.href='examapp://logout';return}
   root.innerHTML=`<div class="login"><div class="intro">${brand}<div class="kicker">在线考试系统</div>
   <canvas id="room" aria-label="可旋转的立体考场"></canvas>
@@ -165,13 +180,14 @@ function frame(body,tab=active,hide=false){
 }
 async function refresh(){
   S=await api('state');role=S.role;demo=S.demo
-  localOffset=typeof S.now==='number'?S.now-Date.now()/1000:0
+  syncClock(S)
 }
 function showError(msg,retryFn,tab=active){
   const body=`<div class="narrow stack"><div class="status-card status-error"><div><b>加载失败</b><p>${esc(msg)}</p><div class="retry-row">${btn('重试',retryFn,'primary')}</div></div></div></div>`
   if(S)frame(body,tab)
   else root.innerHTML=`<div class="page">${body}</div>`
 }
+// 统一角色路由分发：学生(5 tab)、教师(4 tab)、管理员(4 tab)
 async function go(i){
   if(inPaper){location.href='examapp://home/'+i;return}
   training=null
@@ -192,6 +208,7 @@ async function go(i){
   }
 }
 const stats=a=>`<div class="stats">${a.map(([k,v],i)=>`<div><span class="ico ${['','mint','orange'][i]}">${icon(i+1)}</span><div><small>${esc(k)}</small><b>${v}</b></div></div>`).join('')}</div>`
+// 仅在后端返回 S.setup 时展示校园配置状态卡片，避免误导未配置环境
 function setupCard(){
   if(role!='admin'||!S.setup)return ''
   const mailOk=!!S.setup.mailConfigured
@@ -204,29 +221,37 @@ function setupCard(){
   </div><p class="setup-note">配置已填仅表示本机 .env 非空，不代表真实收信或外部接口联调成功</p></div>`
 }
 function hall(filter=0){
-  const stu=role=='student',ad=role=='admin',all=S.papers,done=all.filter(p=>p.result),pending=all.filter(p=>!p.result&&p.active)
+  const stu=role=='student',ad=role=='admin',all=S.papers,done=all.filter(p=>p.result),pending=all.filter(p=>!p.result&&p.active&&!isPaperExpired(p))
   const current=pending.filter(p=>p.start<=now()),future=pending.filter(p=>p.start>now()).sort((a,b)=>a.start-b.start)
+  const endedUnsub=all.filter(p=>!p.result&&isPaperExpired(p))
   const top=current[0]||future[0]
   let hero=stu?['考试大厅',current.length?'有 '+current.length+' 场考试可以开始':'暂无进行中的考试',current.length?'开始考试':'考试安排',current.length?'openPaper('+top.id+')':'schedule()']:ad?['平台概览',S.users.length+' 个账号 · '+(S.classes.length?S.classes.length+' 个班级':'待配置班级'),'管理账号','go(1)']:['考试管理','发布试卷，查看各班答题情况','＋ 创建试卷','go(1)']
-  const list=stu?[current,future,done][filter]:[all,all.filter(p=>p.active),all.filter(p=>!p.active)][filter]
+  const list=stu?[current,future,done.concat(endedUnsub)][filter]:[all,all.filter(p=>p.active&&!isPaperExpired(p)),all.filter(p=>!p.active||isPaperExpired(p))][filter]
   const sums=stu?[['待考试',current.length],['未开始',future.length],['已完成',done.length]]:[['已发布',pending.length],['定时开考',future.length],['收到答卷',all.reduce((a,p)=>a+p.submitted,0)]]
+  const timers=all.filter(p=>p.active&&!p.result&&(p.start>now()||(p.endAt&&p.endAt>now())))
   frame(`<section class="hero"><div><small>${esc(stu?S.grade:roles[role]+'工作台')}</small><h1>${hero[0]}</h1><p>${hero[1]}</p>${btn(hero[2]+'　→',hero[3],'')}</div>${art}</section>${stats(sums)}
   <div class="between"><h2>${stu?'我的考试':'试卷列表'}</h2>${btn(svg('reload',16)+' 刷新','go(0)','link')}</div>
   ${tabs(stu?['进行中','即将开始','已完成']:['全部','已发布','已关闭'],filter,'hall')}
   ${list.length?'<div class="grid">'+list.map(paperTile).join('')+'</div>':empty(stu&&S.grade=='待分班'?'请联系管理员为你的邮箱分班':'此栏暂无考试')}
   ${ad?setupCard()+`<h2>服务配置</h2><div class="card stack">${['chat','video','avatar'].map((k,i)=>`<div class="between">${['文本模型','Seedance','学衡数字人'][i]}<span class="${S.models[k]?'badge-ok':'badge-warn'}">${S.models[k]?'已配置':'未配置'}</span></div>`).join('')}</div>`:''}`,0)
-  startCountdownTimer(future,()=>hall(0))
+  startCountdownTimer(timers,()=>hall(filter))
 }
+// 试卷卡片：兼容无 endAt 不限时旧数据，并区分未开始、进行中、已关闭、已截止状态
 function paperTile(p){
-  const stu=role=='student',after=p.start>now(),label=p.result?'已完成':!p.active?'已关闭':after?'未开始':'进行中'
-  const pillCls=label=='进行中'?'mint':label=='未开始'?'badge-info':label=='已关闭'?'badge-warn':''
-  const showCountdown=after&&!p.result&&p.active
+  const stu=role=='student',expired=isPaperExpired(p),after=p.start>now()
+  const label=p.result?'已完成':expired?'已截止':!p.active?'已关闭':after?'未开始':'进行中'
+  const pillCls=label=='进行中'?'mint':label=='未开始'?'badge-info':label=='已截止'?'badge-err':label=='已关闭'?'badge-warn':''
+  const showStartCountdown=after&&!p.result&&p.active&&!expired
+  const showEndCountdown=!!(p.endAt&&p.endAt>now()&&p.active&&!p.result&&!after)
+  const metaRight=p.result?p.result.score+' 分':stu?(p.endAt?'限时作答':'不限时'):p.submitted+' 份答卷'
+  const teacherToggle=stu?'':(expired?'<button disabled>已截止不可重开</button>':btn(p.active?'关闭':'开放','switchPaper('+p.id+',this)',''))
+  const actionBtn=stu?(p.result?btn('查看复盘','openPaper('+p.id+')','primary'):expired?'<span class="muted">已截止</span>':after?'<span class="muted">等待开考</span>':btn('进入考试','openPaper('+p.id+')','primary')):btn('查看试题','openPaper('+p.id+')','')
   return `<article class="card paper"><div class="between wrap"><span class="pill ${pillCls}">${label}</span><small>${esc(p.grade)}</small></div>
   <h3>${esc(p.title)}</h3><small>${p.count} 道单选题　·　满分 100 分</small>
-  <p class="muted">${svg('clock',15)} <span>${when(p.start)}</span>${showCountdown?` <span class="countdown-pill" data-countdown="${p.start}">距开考 ${countdown(p.start)}</span>`:''}</p>
-  <div class="between wrap"><b>${p.result?p.result.score+' 分':stu?'不限时':p.submitted+' 份答卷'}</b><div class="row wrap">
-  ${stu?'':btn(p.active?'关闭':'开放','switchPaper('+p.id+',this)','')}
-  ${stu&&after&&!p.result?'<span class="muted">等待开考</span>':btn(stu?(p.result?'查看复盘':'进入考试'):'查看试题','openPaper('+p.id+')',stu?'primary':'')}
+  <p class="muted">${svg('clock',15)} <span>${when(p.start)}${p.endAt?' · 截止 '+when(p.endAt):''}</span>${showStartCountdown?` <span class="countdown-pill" data-countdown="${p.start}">距开考 ${countdown(p.start)}</span>`:''}${showEndCountdown?` <span class="countdown-pill" data-end-countdown="${p.endAt}">剩余 ${countdown(p.endAt)}</span>`:''}</p>
+  <div class="between wrap"><b>${metaRight}</b><div class="row wrap">
+  ${teacherToggle}
+  ${actionBtn}
   ${role=='teacher'?btn('考情','analysis('+p.id+')',''):''}</div></div></article>`
 }
 async function switchPaper(id,el){
@@ -243,10 +268,10 @@ async function rename(el){
   return el?busy(el,run,'保存中…'):run()
 }
 function schedule(){
-  const arr=S.papers.filter(p=>!p.result&&p.active).sort((a,b)=>a.start-b.start)
-  const future=arr.filter(p=>p.start>now())
+  const arr=S.papers.filter(p=>!p.result&&p.active&&!isPaperExpired(p)).sort((a,b)=>a.start-b.start)
+  const timers=arr.filter(p=>p.start>now()||(p.endAt&&p.endAt>now()))
   frame(`<div class="narrow stack">${btn('← 我的','profile()','link')}<h1>考试时间安排</h1>${arr.map(paperTile).join('')||empty('暂无待考安排')}</div>`,role=='student'?4:3)
-  startCountdownTimer(future,()=>schedule())
+  startCountdownTimer(timers,()=>schedule())
 }
 async function wall(){
   try{
@@ -292,7 +317,7 @@ async function boot(){
   demo=s.demo
   if(s.login)return login()
   if(native&&params.has('login')){location.href='examapp://workspace';return}
-  S=s;role=S.role;localOffset=typeof S.now==='number'?S.now-Date.now()/1000:0
+  S=s;role=S.role;syncClock(S)
   if(inPaper)return openPaper(+params.get('paper'),true)
   await go(+params.get('tab')||0)
 }

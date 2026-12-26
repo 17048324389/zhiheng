@@ -1,7 +1,13 @@
+// 本机草稿与图谱位置存储键：按演示/校园模式、账号与主题集合严格隔离
 const key=()=>'exam-'+S.demo+'-'+S.user+'-'+pid+'-'+JSON.stringify(Q.map(q=>q.title))
 const recapMapKey=subset=>`zh-graph-v1:${S.demo}:${S.user}:recap:${subset.map(g=>g.tag).join('|')}`
 const mindMapKey=tag=>`zh-graph-v1:${S.demo}:${S.user}:mindmap:${tag}`
 const isSafeHttps=u=>typeof u==='string'&&u.startsWith('https://')
+const isValidAns=v=>Number.isInteger(v)&&v>=0&&v<4
+// 统一空答案展示：未作答或非法索引一律返回「未作答」，避免出现 letters[null] 或 undefined
+const formatAnswerLetter=ans=>isValidAns(ans)?letters[ans]:'未作答'
+const formatOptionText=(q,ans)=>isValidAns(ans)?(q?.options?.[ans]??'未作答'):'未作答'
+
 const VIDEO_STATUS={
  submitted:['已提交','badge-info'],
  queued:['排队中','badge-info'],
@@ -25,29 +31,268 @@ function statusCard(kind,title,detail='',actionHtml=''){
 function stopSpeech(){
  try{if(window.speechSynthesis&&(speechSynthesis.speaking||speechSynthesis.pending))speechSynthesis.cancel()}catch{}
 }
+// 对齐服务端时钟偏移量：兼容 app.js 的 syncClock() 或直接更新 localOffset
+function syncLocalClock(data){
+ if(!data)return
+ if(typeof syncClock==='function')syncClock(data)
+ else if(typeof data.now==='number'&&Number.isFinite(data.now))localOffset=data.now-Date.now()/1000
+}
+function sameAnswers(a,b){
+ if(!Array.isArray(a)||!Array.isArray(b)||a.length!==b.length)return false
+ for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false
+ return true
+}
+function validAnswerList(list,len){
+ return Array.isArray(list)&&list.length===len&&list.every(v=>v===null||isValidAns(v))
+}
 
 let restoredDraft=false,submitting=false,studyError=null,lessonReqId=0,lessonError=null,materialBusy=false,movieBusy=false,videoState=null,videoError=null,askPending=false,lastAsked=''
-function back(){go(training?1:0)}
+// 限时考试与云端草稿同步状态机变量
+let examTimer=null,examLocked=false,examLockReason='',examSettling=false
+let draftRevision=0,draftSyncState='idle',draftSyncMsg='',draftSyncTimer=null,draftSyncInFlight=false,draftSyncQueued=false,draftRefreshing=false,draftUnavailable=false
+
+function clearExamTimers(){
+ if(examTimer){clearInterval(examTimer);examTimer=null}
+ if(draftSyncTimer){clearTimeout(draftSyncTimer);draftSyncTimer=null}
+}
+function back(){clearExamTimers();go(training?1:0)}
 function paperHeading(){return `<div class="exam-header">${btn('← 返回','back()','link')}<b>${training?esc(training):esc(S.papers.find(p=>p.id==pid)?.title||'试卷')}</b></div>`}
 
+function formatRemain(sec){
+ const s=Math.max(0,Math.ceil(sec))
+ if(s<=0)return '00:00'
+ const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),rem=s%60
+ const pad=v=>String(v).padStart(2,'0')
+ return h>0?`${h}:${pad(m)}:${pad(rem)}`:`${pad(m)}:${pad(rem)}`
+}
+function timerClass(rem){return rem<=0?'ended':rem<=60?'urgent':rem<=300?'warn':''}
+// 判定考试是否需要锁定：仅对正式考试生效（截止或被教师临时关闭）
+function computeExamLock(data){
+ if(training||role!='student'||!data||data.answers)return {locked:false,expired:false,reason:''}
+ const endAt=typeof data.endAt==='number'&&data.endAt>0?data.endAt:null
+ if(data.expired===true||(endAt!==null&&endAt<=now())){
+  return {locked:true,expired:true,reason:'考试已截止，当前已停止作答与提交，正在向服务器查询最终结果。'}
+ }
+ if(data.active===0){
+  return {locked:true,expired:false,reason:'本场考试已被教师临时关闭，暂不可作答、保存或交卷；重新开放后将恢复原截止时间与草稿。'}
+ }
+ return {locked:false,expired:false,reason:''}
+}
+function renderExamTimer(){
+ if(training||typeof R?.endAt!=='number'||R.endAt<=0)return ''
+ const rem=Math.max(0,R.endAt-now()),cls=timerClass(rem)
+ return `<span id="examTimer" class="exam-timer${cls?' '+cls:''}" role="timer" aria-live="off">${esc(rem<=0?'已截止':'剩余 '+formatRemain(rem))}</span>`
+}
+function setExamControlsLocked(locked){
+ document.querySelectorAll('.choice').forEach(b=>{b.disabled=locked})
+ const sb=$('submitExamBtn')
+ if(sb&&!submitting)sb.disabled=locked
+}
+// 启动基于服务端时钟偏移的每秒倒计时；已锁定/已截止时不启定时器，避免重复轮询
+function startExamTimer(){
+ if(examTimer){clearInterval(examTimer);examTimer=null}
+ if(training||examLocked||!R||R.answers||R.expired===true||typeof R.endAt!=='number'||R.endAt<=0||R.endAt<=now())return
+ examTimer=setInterval(()=>{
+  const el=$('examTimer')
+  if(!el){clearInterval(examTimer);examTimer=null;return}
+  const rem=R.endAt-now(),cls=timerClass(rem)
+  el.className='exam-timer'+(cls?' '+cls:'')
+  el.textContent=rem<=0?'已截止':'剩余 '+formatRemain(rem)
+  if(rem<=0){
+   clearInterval(examTimer);examTimer=null
+   examLocked=true;examLockReason='考试已截止，正在向服务器查询最终结果。'
+   setExamControlsLocked(true)
+   if(!examSettling&&!submitting){
+    examSettling=true
+    openPaper(pid,true)
+   }
+  }
+ },1000)
+}
+function renderSyncBarInner(){
+ if(training)return ''
+ const map={
+  idle:['',''],
+  pending:['sync-pending','同步中…'],
+  synced:['sync-ok','已同步'],
+  offline:['sync-offline','未同步（已保存在本机）'],
+  conflict:['sync-conflict','检测到新版本草稿，已更新版本'],
+  locked:['sync-offline','考试已锁定，暂停同步']
+ }
+ const state=examLocked?'locked':draftSyncState
+ const [cls,label]=map[state]||map.idle
+ if(!cls)return '<span class="muted">本机自动保存</span>'
+ const showRetry=(state==='offline'||state==='conflict')&&!examLocked
+ return `<span class="sync-badge ${cls}">${esc(label)}</span>${draftSyncMsg?`<span class="muted">${esc(draftSyncMsg)}</span>`:''}${showRetry?'<button type="button" class="link" onclick="syncDraft(true)">立即同步</button>':''}`
+}
+function updateSyncBar(){
+ const bar=$('syncBar')
+ if(bar)bar.innerHTML=renderSyncBarInner()
+}
+// 300ms 防抖同步触发：每次点击选项先写本机，再合并请求到 POST /draft
+function scheduleDraftSync(){
+ if(training||examLocked||submitting||draftUnavailable)return
+ clearTimeout(draftSyncTimer)
+ draftSyncState='pending';draftSyncMsg='';updateSyncBar()
+ draftSyncTimer=setTimeout(()=>{draftSyncTimer=null;syncDraft(false)},300)
+}
+// 直接调用 /draft 以区分 404（后端未合入）、400（版本冲突/已截止）和离线失败
+async function postDraft(payload){
+ let r
+ try{
+  r=await fetch('/draft',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+ }catch{
+  return {ok:false,network:true,error:'网络中断，恢复联网后将自动重试'}
+ }
+ const text=await r.text()
+ let x={}
+ try{x=text?JSON.parse(text):{}}catch{return {ok:false,status:r.status,error:'草稿同步返回异常（HTTP '+r.status+'）'}}
+ if(x.login){demo=x.demo;login();return {ok:false,login:true,error:'请重新登录'}}
+ if(!r.ok)return {ok:false,status:r.status,error:x.error||('同步失败（HTTP '+r.status+'）')}
+ return {ok:true,status:r.status,data:x}
+}
+// 云端草稿同步状态机：仅在服务端明确返回 saved:true 时才标记「已同步」
+async function syncDraft(force=false,allowDuringSubmit=false){
+ if(training||role!='student'||!R||R.answers||examLocked||(submitting&&!allowDuringSubmit))return {skipped:true}
+ if(!force&&!A.some(v=>v!==null))return {skipped:true}
+ if(draftSyncInFlight){draftSyncQueued=true;return {queued:true}}
+ const paperId=pid,sentAnswers=A.slice(),sentRev=draftRevision
+ draftSyncInFlight=true
+ draftSyncState='pending';draftSyncMsg='';updateSyncBar()
+ try{
+  const res=await postDraft({id:paperId,answers:sentAnswers,revision:sentRev})
+  if(res.login||pid!==paperId||training!==null||!R||R.answers)return res
+  if(res.ok){
+   const d=res.data||{}
+   syncLocalClock(d)
+   if(d.endAt!==undefined)R.endAt=d.endAt
+   if(d.active!==undefined)R.active=d.active
+   if(d.expired!==undefined)R.expired=d.expired
+   if(d.saved===true){
+    draftUnavailable=false
+    if(typeof d.revision==='number')draftRevision=d.revision
+    const lock=computeExamLock(R)
+    if(lock.locked){
+     examLocked=true;examLockReason=lock.reason;clearExamTimers()
+     if(lock.expired&&!examSettling){examSettling=true;return openPaper(pid,true)}
+     question()
+     return res
+    }
+    if(sameAnswers(sentAnswers,A)){
+     draftSyncState='synced';draftSyncMsg=d.updatedAt?'云端已保存':''
+    }else{
+     draftSyncQueued=true
+    }
+   }else{
+    draftSyncState='offline';draftSyncMsg=d.error||'服务端未确认保存'
+   }
+   updateSyncBar()
+   return res
+  }
+  if(res.status===404){
+   draftUnavailable=true
+   draftSyncState='offline';draftSyncMsg='当前服务暂不支持云端同步，作答已保存本机'
+  }else if(res.status===400&&/截止|关闭|结束|交卷|已提交|未开放/.test(res.error||'')){
+   clearExamTimers()
+   openPaper(pid,true)
+   return res
+  }else if(res.status===400&&/版本|冲突|conflict|revision/i.test(res.error||'')){
+   draftSyncState='conflict';draftSyncMsg=res.error||'检测到新版本，已保留本机修改'
+   updateSyncBar()
+   refreshPaperStatus(true)
+   return res
+  }else{
+   draftSyncState='offline';draftSyncMsg=res.error||'网络异常，恢复后可重试'
+  }
+  updateSyncBar()
+  return res
+ }finally{
+  draftSyncInFlight=false
+  if(draftSyncQueued&&!examLocked&&!submitting&&!training&&pid===paperId){
+   draftSyncQueued=false
+   scheduleDraftSync()
+  }
+ }
+}
+// 切回页面或窗口重新聚焦时校时并核对试卷状态（临时关闭/重开/截止）
+async function refreshPaperStatus(adoptRevisionOnly=false){
+ if(draftRefreshing||submitting||training||role!='student'||!pid||!R||R.answers)return
+ const paperId=pid
+ draftRefreshing=true
+ try{
+  const data=await api('paper',{id:paperId})
+  syncLocalClock(data)
+  if(pid!==paperId||training!==null||!$('syncBar')?.isConnected)return
+  if(data.answers){
+   clearExamTimers();R=data;Q=data.qs;examLocked=false;examSettling=false
+   return review()
+  }
+  const prevLocked=examLocked
+  if(data.endAt!==undefined)R.endAt=data.endAt
+  if(data.active!==undefined)R.active=data.active
+  if(data.expired!==undefined)R.expired=data.expired
+  if(data.draft&&typeof data.draft.revision==='number'){
+   draftRevision=adoptRevisionOnly?data.draft.revision:Math.max(draftRevision,data.draft.revision)
+  }
+  const lock=computeExamLock(R)
+  if(lock.locked){
+   examLocked=true;examLockReason=lock.reason;clearExamTimers()
+   if(lock.expired&&!examSettling){examSettling=true;return openPaper(pid,true)}
+   if(!prevLocked)question()
+   return
+  }
+  if(prevLocked&&!lock.locked){
+   examLocked=false;examLockReason='';question()
+   toast('考试已重新开放，已恢复草稿与原截止时间')
+   return
+  }
+  if(!adoptRevisionOnly)startExamTimer()
+ }catch{
+  // 校时失败不阻塞当前本地作答，等待下次聚焦或联网重试
+ }finally{
+  draftRefreshing=false
+ }
+}
+
 async function openPaper(id,direct=false){
- training=null;submitting=false;restoredDraft=false
+ clearExamTimers()
+ training=null;submitting=false;restoredDraft=false;examLocked=false;examLockReason='';examSettling=false
+ draftRevision=0;draftSyncState='idle';draftSyncMsg='';draftSyncQueued=false;draftUnavailable=false
  if(native&&!direct){location.href='examapp://paper/'+id;return}
  pid=id
  frame(`<div class="narrow stack">${paperHeading()}${statusCard('loading','正在加载试卷…','请稍候，正在读取题目与答题状态。')}</div>`,active,true)
  const view=root.firstElementChild
  try{
   const data=await api('paper',{id})
+  syncLocalClock(data)
   if(pid!==id||training!==null||!view?.isConnected)return
   R=data;Q=R.qs
   if(R.answers||role!='student')return review()
-  let saved=null
+  let localSaved=null
   try{
    const parsed=JSON.parse(readStore(key())||'null')
-   if(Array.isArray(parsed)&&parsed.length===Q.length&&parsed.every(v=>v===null||(Number.isInteger(v)&&v>=0&&v<4)))saved=parsed
+   if(validAnswerList(parsed,Q.length))localSaved=parsed
   }catch{}
-  A=saved||Q.map(()=>null)
-  restoredDraft=!!saved&&A.some(v=>v!==null)
+  const srv=R.draft&&validAnswerList(R.draft.answers,Q.length)?R.draft:null
+  draftRevision=srv?(Number(srv.revision)||0):0
+  if(srv&&localSaved){
+   if(sameAnswers(srv.answers,localSaved)){
+    A=localSaved;draftSyncState='synced';draftSyncMsg='已与云端保持同步'
+   }else{
+    A=localSaved;draftSyncState='offline';draftSyncMsg='本机有未同步修改'
+   }
+  }else if(srv){
+   A=srv.answers.slice();writeStore(key(),JSON.stringify(A))
+   draftSyncState='synced';draftSyncMsg='已从云端恢复草稿'
+  }else if(localSaved){
+   A=localSaved
+   if(A.some(v=>v!==null)){draftSyncState='offline';draftSyncMsg='本机草稿尚未同步到云端'}
+  }else{
+   A=Q.map(()=>null)
+  }
+  restoredDraft=A.some(v=>v!==null)
+  const lock=computeExamLock(R)
+  examLocked=lock.locked;examLockReason=lock.reason
   index=Math.max(0,A.indexOf(null))
   question()
  }catch(e){
@@ -57,32 +302,41 @@ async function openPaper(id,direct=false){
 }
 function question(errMsg=''){
  const q=Q[index],num=A.filter(a=>a!==null).length,left=Q.length-num,pct=Q.length?Math.round(num*100/Q.length):0
+ const lockAttr=examLocked?'disabled':''
  const actionBtns=index<Q.length-1
   ?btn('下一题 →','index++;question()','primary')
-  :`<button id="submitExamBtn" class="primary" ${submitting?'disabled':''} onclick="submitExam(this)">${submitting?'正在提交…':training?'提交练习':'提交试卷'}</button>`
+  :`<button id="submitExamBtn" class="primary" ${(submitting||examLocked)?'disabled':''} onclick="submitExam(this)">${submitting?'正在提交…':examLocked?'当前不可提交':training?'提交练习':'提交试卷'}</button>`
+ const submitErrHtml=errMsg
+  ?statusCard('error','提交失败',errMsg,(!training?btn('查询最终状态','openPaper('+pid+',true)',''):''))
+  :''
  frame(`<div class="narrow stack">${paperHeading()}
- ${!training&&restoredDraft?`<div class="draft-banner" role="status">已恢复本机答题草稿（已答 ${num} / ${Q.length} 题），交卷后自动清除。</div>`:''}
- ${errMsg?statusCard('error','提交失败',errMsg,'请检查网络后再次点击提交，当前作答已保留。'):''}
+ ${examLocked?`<div class="exam-locked-banner" role="alert"><b>${esc(examLockReason)}</b>${btn('查询最新状态','openPaper('+pid+',true)','link')}</div>`:''}
+ ${!training&&restoredDraft?`<div class="draft-banner" role="status">已恢复答题草稿（已答 ${num} / ${Q.length} 题），交卷后自动清除。</div>`:''}
+ ${submitErrHtml}
  <div class="card">
-  <div class="between wrap"><span class="pill">单选题　${index+1} / ${Q.length}</span><small>${training?'已练习':'本机已保存'} ${num} / ${Q.length} 题</small></div>
+  <div class="between wrap"><span class="pill">单选题　${index+1} / ${Q.length}</span>${renderExamTimer()||`<small>${training?'已练习':'本机已保存'} ${num} / ${Q.length} 题</small>`}</div>
   <progress max="${Q.length}" value="${num}"></progress>
   <div class="exam-progress-meta"><span>已答 ${num} 题</span><span>剩余 ${left} 题 · 完成度 ${pct}%</span></div>
+  ${!training?`<div id="syncBar" class="sync-bar" aria-live="polite">${renderSyncBarInner()}</div>`:''}
   <h2>${esc(q.title)}</h2>
-  ${q.options.map((o,i)=>btn('<b>'+letters[i]+'</b><span>'+esc(o)+'</span>','choose('+i+')','choice '+(A[index]===i?'sel':''))).join('')}
+  ${q.options.map((o,i)=>`<button type="button" class="choice${A[index]===i?' sel':''}" ${lockAttr} onclick="choose(${i})"><b>${letters[i]}</b><span>${esc(o)}</span></button>`).join('')}
   <div class="exam-actions">${index?btn('上一题','index--;question()',''):'<span></span>'}${actionBtns}</div>
  </div>
  <div class="card"><h3>答题卡</h3><div class="answer-grid">${Q.map((_,i)=>`<button type="button" class="answer-btn${A[i]!==null?' done':''}${index==i?' curr':''}" aria-label="第 ${i+1} 题${A[i]!==null?'，已答':'，未答'}" onclick="index=${i};question()">${i+1}</button>`).join('')}</div></div></div>`,active,true)
+ startExamTimer()
 }
 function choose(i){
- if(submitting)return
+ if(submitting||examLocked)return
  A[index]=i
  if(!training)writeStore(key(),JSON.stringify(A))
  question()
+ if(!training)scheduleDraftSync()
 }
 async function submitExam(el){
- if(submitting)return
+ if(submitting||examLocked)return
  if(A.includes(null)){index=A.indexOf(null);question();return toast('请先完成剩余题目')}
  if(!training&&!confirm('确认交卷？提交后无法修改。'))return
+ if(draftSyncTimer){clearTimeout(draftSyncTimer);draftSyncTimer=null}
  submitting=true
  const btnEl=el||$('submitExamBtn'),old=btnEl?btnEl.innerHTML:''
  if(btnEl){btnEl.disabled=true;btnEl.textContent='正在提交…'}
@@ -95,23 +349,30 @@ async function submitExam(el){
    submitting=false
    return review()
   }
+  // 正式交卷前尽量刷完未同步草稿（保持 submitting=true 防止期间误触改题）；若已截止则转查服务端最终状态
+  if(!draftUnavailable&&draftSyncState!=='synced'&&!draftSyncInFlight){
+   await syncDraft(false,true)
+   if(examLocked){submitting=false;return}
+  }
   await api('submit',{id:pid,answers:A})
-  removeStore(key());restoredDraft=false;submitting=false
+  // 仅在服务端明确交卷成功后才清除本机草稿
+  clearExamTimers();removeStore(key());restoredDraft=false;submitting=false
   await openPaper(pid,true)
  }catch(e){
   submitting=false
   if(btnEl&&btnEl.isConnected){btnEl.disabled=false;btnEl.innerHTML=old}
   toast(e.message||'提交失败，请重试')
-  question(e.message||'提交失败，请稍后重试')
+  question(e.message||'提交失败，本机草稿已保留，可重试或查询最终状态。')
  }
 }
 function review(){
+ clearExamTimers()
  const complete=!!R.answers
  let html=Q.map((q,i)=>{
   const ans=complete?R.answers[i]:null
   return `<div class="card"><span class="pill">${esc(q.tag)}</span><h3>${i+1}. ${esc(q.title)}</h3>
-  ${q.options.map((o,j)=>`<p class="${j==q.answer?'good':ans==j?'bad':''}">${letters[j]}. ${esc(o)}</p>`).join('')}
-  <div class="note">${complete?'学生答案 '+(letters[ans]||'-')+'　':''}正确答案 ${letters[q.answer]}<br>${esc(q.why)}</div></div>`
+  ${q.options.map((o,j)=>`<p class="${j==q.answer?'good':(isValidAns(ans)&&ans==j)?'bad':''}">${letters[j]}. ${esc(o)}</p>`).join('')}
+  <div class="note">${complete?'学生答案 '+formatAnswerLetter(ans)+'　':''}正确答案 ${formatAnswerLetter(q.answer)}<br>${esc(q.why)}</div></div>`
  }).join('')
  if(complete&&role=='student'){
   html=stats([['成绩',R.score+' 分'],['正确',Q.length-R.wrong+' 题'],['错题',R.wrong+' 题']])+`<div class="row wrap">${R.wrong?btn('重做本次错题','redoThis()'):''}${btn('知识图谱','go(1)','')+btn('学习空间','go(3)','')}</div>`+html
@@ -122,7 +383,7 @@ function review(){
 async function notes(){
  const title=training||S.papers.find(p=>p.id==pid)?.title||'试卷'
  const text=[title+' · '+R.score+' 分','复习重点',...Q.map(q=>q.tag),'逐题对照',...Q.map((q,i)=>
-  (i+1)+'. '+q.title+'\n我的选择：'+(q.options[R.answers[i]]||'')+'\n正确答案：'+q.options[q.answer]+'\n'+q.why),
+  (i+1)+'. '+q.title+'\n我的选择：'+formatOptionText(q,R.answers[i])+'\n正确答案：'+formatOptionText(q,q.answer)+'\n'+q.why),
   $('coach')?.textContent||''].join('\n\n')
  if(native){
   const node=document.createElement('textarea');node.value=text;root.append(node);node.select()
@@ -138,12 +399,14 @@ async function loadStudy(){
  try{
   const data=await api('study')
   groups=data.groups||[];records=data.history||{};studyError=null
+  // 返回成绩复盘时保持原 focusTopic（仅在越界时归零）
   if(focusTopic>=groups.length)focusTopic=0
  }catch(e){
   studyError=e.message||'学习数据加载失败，请重试。'
  }
 }
 async function retryLoadStudy(tab){
+ clearExamTimers()
  frame(`<div class="narrow stack">${statusCard('loading','正在重新加载学习数据…')}</div>`,tab)
  const view=root.firstElementChild
  await loadStudy()
@@ -152,7 +415,8 @@ async function retryLoadStudy(tab){
 }
 function begin(qs,label){
  if(!qs.length)return toast('没有需要重做的题')
- submitting=false;restoredDraft=false
+ clearExamTimers()
+ submitting=false;restoredDraft=false;examLocked=false;examLockReason='';examSettling=false
  training=label;Q=qs;index=0;A=qs.map(()=>null);question()
 }
 function redoThis(){begin(Q.filter((q,i)=>R.answers[i]!=q.answer),'本次错题重做')}
@@ -175,6 +439,7 @@ function getRecapSubset(){
  return {start,subset:groups.slice(start,start+6)}
 }
 function recap(){
+ clearExamTimers()
  if(studyError)return frame(`<div class="narrow stack"><h1>成绩复盘</h1>${statusCard('error','复盘数据加载失败',studyError,btn('重试','retryLoadStudy(1)','primary'))}</div>`,1)
  const done=S.papers.filter(p=>p.result)
  const n=groups.reduce((s,g)=>s+g.items.length,0)
@@ -222,6 +487,7 @@ function updateFocus(){
 }
 
 function space(){
+ clearExamTimers()
  if(studyError)return frame(`<div class="narrow stack"><h1>学习空间</h1>${statusCard('error','学习空间加载失败',studyError,btn('重试','retryLoadStudy(3)','primary'))}</div>`,3)
  frame(`<div class="narrow stack"><h1>学习空间</h1><p class="muted">按历史错题归类，选择一个知识点开始复习。</p>
  ${groups.map((g,i)=>`<button class="topicCard" onclick="detail(${i})"><span class="ico">${String(i+1).padStart(2,'0')}</span><div><h3>${esc(g.tag)}</h3><small>${g.items.length} 道错题 · 讲义 / 讲解视频 / 思维导图</small></div><b>›</b></button>`).join('')||empty('还没有错题。完成考试后，错题会自动归入学习空间。')}</div>`,3)
@@ -229,6 +495,7 @@ function space(){
 
 let resource=null,topicTab=0
 async function detail(i,ai=false){
+ clearExamTimers()
  if(!groups[i])return space()
  focusTopic=i
  const tag=groups[i].tag,reqId=++lessonReqId
@@ -282,6 +549,7 @@ function renderVideoBlock(){
  return parts.join('')
 }
 function material(t){
+ clearExamTimers()
  if(!resource)return
  topicTab=t
  const g=groups[focusTopic],l=resource.lesson
@@ -311,7 +579,7 @@ function material(t){
  frame(`<div class="narrow stack">${btn('← 学习空间','space()','link')}<h1>${esc(g.tag)}</h1>
  ${tabs(['讲义','讲解视频','思维导图'],t,'material')}${html}
  <div class="row wrap">${btn('重做错题','retry('+focusTopic+')')+btn(variantLabel(),'variant(this,'+focusTopic+')','')+btn('问学衡','assistantPage()','link')}</div>
- <h2>关联错题</h2>${g.items.map(item=>`<details class="card"><summary>${esc(item.exam)} · 第 ${item.number} 题</summary><h3>${esc(item.q.title)}</h3><p class="bad">误选　${esc(item.q.options[item.choice])}</p><p class="good">正确　${esc(item.q.options[item.q.answer])}</p><p class="note">${esc(item.q.why)}</p></details>`).join('')}</div>`,3)
+ <h2>关联错题</h2>${g.items.map(item=>`<details class="card"><summary>${esc(item.exam)} · 第 ${item.number} 题</summary><h3>${esc(item.q.title)}</h3><p class="bad">误选　${esc(formatOptionText(item.q,item.choice))}</p><p class="good">正确　${esc(formatOptionText(item.q,item.q.answer))}</p><p class="note">${esc(item.q.why)}</p></details>`).join('')}</div>`,3)
  if(t==1&&videoState?.status==='succeeded'&&isSafeHttps(videoState.url)){
   const mount=$('moviePlayer')
   if(mount){
@@ -377,6 +645,7 @@ function setSpeechUI(activeTalk,msg=''){
  if(st)st.textContent=msg
 }
 function assistantPage(){
+ clearExamTimers()
  stopSpeech()
  if(studyError)return frame(`<div class="narrow stack"><h1>学衡</h1>${statusCard('error','学习上下文加载失败',studyError,btn('重试','retryLoadStudy(2)','primary'))}</div>`,2)
  const tag=groups[focusTopic]?.tag||''
@@ -460,3 +729,14 @@ function speak(){
   setSpeechUI(false,'语音朗读不可用，文字内容不受影响。')
  }
 }
+
+// 恢复联网时自动重试未同步的正式考试草稿；切回前台/聚焦时校验服务端状态与剩余时间
+window.addEventListener('online',()=>{
+ if(!training&&role=='student'&&R&&!R.answers&&$('syncBar')?.isConnected&&!examLocked&&!submitting){
+  if((draftSyncState==='offline'||draftSyncState==='conflict')&&A?.some(v=>v!==null))syncDraft(true)
+ }
+})
+document.addEventListener('visibilitychange',()=>{
+ if(document.visibilityState==='visible')refreshPaperStatus()
+})
+window.addEventListener('focus',()=>{refreshPaperStatus()})

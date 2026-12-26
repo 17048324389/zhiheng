@@ -31,6 +31,7 @@
 
 *{box-sizing:border-box}
 html,body{max-width:100%;margin:0;padding:0;overflow-x:clip}
+html{scroll-padding-top:76px;scroll-padding-bottom:112px}
 body{
   background:radial-gradient(circle at 12% 0%,#e7efff 0,transparent 40%),radial-gradient(circle at 90% 8%,#e7f6f7 0,transparent 34%),var(--bg);
   color:var(--ink);
@@ -480,11 +481,11 @@ details[open]>summary.q-summary .q-meta-row>span::before{transform:rotate(90deg)
 .form p{margin-top:6px}
 #hint{margin-top:16px;min-height:42px;line-height:1.55}
 #hint.bad{color:var(--err);font-weight:500}
-.otp{align-items:stretch;margin:5px 0 18px;gap:8px}
-.otp input{margin:0;min-width:0}
+.otp{align-items:stretch;margin:5px 0 18px;gap:8px;flex-wrap:wrap}
+.otp input{margin:0;min-width:0;flex:1 1 120px}
 .otp button,#askBtn{
   white-space:nowrap;
-  flex-shrink:0;
+  flex:0 0 auto;
   background:var(--b-soft);
   color:#194cc5;
   border:1px solid #d2e0ff;
@@ -564,7 +565,7 @@ details[open]>summary.q-summary .q-meta-row>span::before{transform:rotate(90deg)
   margin:6px 0;
 }
 .bars button:first-child i{background:linear-gradient(#fca589,#e86a4e)}
-.bars small{font-size:11px;white-space:nowrap}
+.bars small{font-size:clamp(9.5px,2.7vw,11px);white-space:normal;word-break:keep-all;text-align:center;line-height:1.15}
 .list{max-height:340px;overflow:auto;padding-right:2px}
 @keyframes grow{from{transform:scaleY(.04)}}
 .chip{font-size:13px;border-radius:20px;padding:7px 13px}
@@ -994,6 +995,87 @@ details[open]>summary.q-summary .q-meta-row>span::before{transform:rotate(90deg)
   color:var(--ink);
 }
 
+/* Round 2 Shared: Timed Exam Timer, Draft Sync Bar, Locked Banner, Topic Summary */
+.exam-timer{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  padding:4px 11px;
+  border-radius:999px;
+  background:var(--info-bg);
+  border:1px solid var(--info-line);
+  color:var(--info);
+  font-size:13px;
+  font-weight:700;
+  font-variant-numeric:tabular-nums;
+  max-width:100%;
+  overflow-wrap:anywhere;
+}
+.exam-timer.warn{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn)}
+.exam-timer.urgent{background:var(--err-bg);border-color:var(--err-line);color:var(--err)}
+.exam-timer.ended{background:#f1f5f9;border-color:#cbd5e1;color:#475569}
+
+.sync-bar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  padding:8px 12px;
+  border-radius:12px;
+  background:#f7faff;
+  border:1px solid var(--line);
+  font-size:12.5px;
+  min-width:0;
+}
+.sync-badge{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  padding:2px 9px;
+  border-radius:999px;
+  font-size:12px;
+  font-weight:700;
+  line-height:1.35;
+  max-width:100%;
+  overflow-wrap:anywhere;
+  border:1px solid transparent;
+}
+.sync-ok{background:var(--ok-bg);border-color:var(--ok-line);color:var(--ok)}
+.sync-pending{background:var(--info-bg);border-color:var(--info-line);color:var(--info)}
+.sync-offline{background:var(--warn-bg);border-color:var(--warn-line);color:var(--warn)}
+.sync-conflict{background:var(--err-bg);border-color:var(--err-line);color:var(--err)}
+
+.exam-locked-banner{
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+  padding:12px 14px;
+  border-radius:14px;
+  background:var(--warn-bg);
+  border:1px solid var(--warn-line);
+  color:#8c4209;
+  font-size:13.5px;
+  line-height:1.5;
+  min-width:0;
+}
+
+.topic-summary-list{display:flex;flex-direction:column;gap:12px;min-width:0}
+.topic-summary-row{display:flex;flex-direction:column;gap:5px;min-width:0}
+.topic-summary-meta{
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  font-size:14px;
+  min-width:0;
+}
+.topic-summary-meta>span{min-width:0;overflow-wrap:anywhere}
+.topic-summary-meta>b{flex-shrink:0;white-space:nowrap}
+
 #toast{
   position:fixed;
   left:50%;
@@ -1060,7 +1142,7 @@ details[open]>summary.q-summary .q-meta-row>span::before{transform:rotate(90deg)
     border-bottom:0;
     padding:7px max(4px,env(safe-area-inset-right)) calc(7px + env(safe-area-inset-bottom)) max(4px,env(safe-area-inset-left));
   }
-  nav button{font-size:11.5px;min-height:46px;padding:4px 1px}
+  nav button{font-size:clamp(10px,2.9vw,11.5px);min-height:46px;padding:4px 1px;white-space:normal;word-break:keep-all;line-height:1.15;text-align:center;min-width:0}
   nav button.center svg{padding:11px;margin-top:-22px}
 
   .hero{padding:22px 18px;min-height:178px;border-radius:20px}
@@ -1090,8 +1172,11 @@ details[open]>summary.q-summary .q-meta-row>span::before{transform:rotate(90deg)
   .bars button{padding:8px 1px;min-height:44px}
   .bars small{font-size:10.5px}
 
-  .tabs button{font-size:13px;padding:8px 4px;min-height:40px}
-  .between,.row{gap:8px}
+  .tabs{flex-wrap:wrap}
+  .tabs button{font-size:13px;padding:8px 4px;min-height:40px;white-space:normal;line-height:1.25;overflow-wrap:anywhere}
+  .pill,.badge-ok,.badge-warn,.badge-err,.badge-info,.countdown-pill,.unsubmitted-tag{white-space:normal;text-align:left;max-width:100%}
+  .between,.row{gap:8px;min-width:0}
+  .between>*,.row>*{min-width:0}
   .row.wrap{gap:7px}
   .answer-grid{grid-template-columns:repeat(auto-fill,minmax(44px,1fr));gap:7px}
   #graph{height:316px}
@@ -1107,6 +1192,29 @@ details[open]>summary.q-summary .q-meta-row>span::before{transform:rotate(90deg)
   .otp button{padding:10px 10px;font-size:13px}
   #graph{height:300px}
   #graph button{width:68px;font-size:11px;padding:5px;line-height:1.2}
+}
+
+/* 横屏小屏手机适配：压缩顶栏/底栏高度，保证软键盘与内容区均可操作 */
+@media(max-height:480px) and (orientation:landscape){
+  html{scroll-padding-top:52px;scroll-padding-bottom:84px}
+  header>div{min-height:46px;padding:4px max(16px,env(safe-area-inset-right)) 4px max(16px,env(safe-area-inset-left))}
+  .brand{font-size:17px}
+  .logo{width:30px;height:30px}
+  .page{padding:10px max(16px,env(safe-area-inset-right)) calc(76px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+  .login{display:grid;grid-template-columns:1fr 1.15fr;margin:8px auto;width:calc(100% - 20px);border-radius:18px}
+  .intro{padding:12px}
+  #room{height:185px;max-width:100%}
+  .kicker{top:14px;right:12px;font-size:11px}
+  .form{padding:14px 18px}
+  .form h1{font-size:19px}
+  .hero{min-height:132px;padding:18px 22px}
+  .hero h1{font-size:22px}
+  nav{bottom:0;padding:4px max(8px,env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));border-radius:14px 14px 0 0}
+  nav button{min-height:40px;font-size:11px;flex-direction:row;gap:4px;padding:4px 6px}
+  nav button.center svg{padding:7px;margin-top:-10px}
+  #actor{height:140px}
+  #graph{height:250px}
+  #toast{bottom:calc(62px + env(safe-area-inset-bottom))}
 }
 
 @media(prefers-reduced-motion:reduce){

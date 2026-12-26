@@ -123,6 +123,7 @@ function classroom(){
  schedule()
 }
 
+// 按账号与知识点集合持久化图谱坐标：返回成绩复盘时直接还原已保存位置，避免漂移跳动
 function readGraphPos(storageKey){
  if(!storageKey)return null
  try{
@@ -145,6 +146,7 @@ function clearGraphPos(storageKey){
  try{localStorage.removeItem(storageKey)}catch{}
 }
 
+// 按视觉宽度（中文=2，ASCII=1）将节点名称限制在两行内，避免长词折行截断或溢出圆球
 function charW(ch){return /[\u2e80-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]/.test(ch)?2:1}
 function visualLen(s){let w=0;for(const ch of s)w+=charW(ch);return w}
 function clipVisual(s,maxW){
@@ -234,6 +236,7 @@ function graph(center,labels,select,current,links=[],opts={}){
   }
  }
 
+ // 已有记忆坐标时直接还原并限幅，跳过初始排斥计算以保证返回页面位置零漂移
  if(saved){
   points.forEach(p=>{
    const val=saved[p.key]
@@ -295,6 +298,7 @@ function graph(center,labels,select,current,links=[],opts={}){
     update()
    }
   }
+  // 拖拽结束后开启短暂防误触窗口，拦截紧随 pointerup 触发的合成 click（含触屏与 mouse detail=0）
   const endDrag=e=>{
    if(!drag||drag.id!==e.pointerId)return
    try{if(b.hasPointerCapture?.(e.pointerId))b.releasePointerCapture(e.pointerId)}catch{}
