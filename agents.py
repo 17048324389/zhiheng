@@ -22,6 +22,44 @@ def chat(prompt):
         config('CHAT_KEY'),dict(model=config('CHAT_MODEL'),messages=[dict(role='user',content=prompt)]))
     return res['choices'][0]['message']['content'].strip()
 
+def _slice_json(text, open_ch, close_ch):
+    start = text.find(open_ch)
+    if start < 0:
+        raise ValueError('模型没有返回 JSON 数据，请改用题库选题或手动录题后重试')
+    depth = 0
+    in_string = False
+    escaped = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == '\\':
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[start:i+1]
+    raise ValueError('模型返回的 JSON 不完整，请重试或改用题库选题、手动录题')
+
+def parse_questions(text, n=None):
+    try:
+        qs = json.loads(_slice_json(text, '[', ']'))
+    except json.JSONDecodeError:
+        raise ValueError('模型返回的题目格式无法识别，请重试或改用题库选题、手动录题') from None
+    if not isinstance(qs, list) or not qs:
+        raise ValueError('模型未返回有效题目，请改用题库选题或手动录题')
+    if n is not None and len(qs) != n:
+        raise ValueError(f'模型返回 {len(qs)} 道题，与要求的 {n} 道不符，请重试或调整题量')
+    return check(qs)
+
 def generate(topic,n):
     if not ready()['chat']:
         matches=[q for q in QUESTIONS if topic.lower() in str(q).lower() or topic.lower() in ('android','移动应用开发')]
@@ -30,7 +68,7 @@ def generate(topic,n):
         return matches[:n]
     s=chat(f'按主题 {topic} 出 {n} 道中文单选题，每题仅一个正确答案。只输出 JSON 数组，每项为 '+
            '{"tag":"知识点","title":"题干","options":["选项一","二","三","四"],"answer":0,"why":"具体解析"}，answer 从0开始。')
-    return json.loads(s[s.index('['):s.rindex(']')+1])
+    return parse_questions(s, n)
 
 def check(qs):
     if not isinstance(qs,list) or not 1<=len(qs)<=30:
@@ -82,8 +120,13 @@ def video(script,task=None):
     if task:
         if not re.fullmatch('[a-zA-Z0-9_-]+',task):
             raise ValueError('任务号无效')
-        r=remote(ARK+'/'+task,config('ARK_KEY'))
+        try:
+            r=remote(ARK+'/'+task,config('ARK_KEY'))
+        except urllib.error.URLError:
+            raise ValueError('视频状态查询超时或网络异常，请稍后重试') from None
+        status=str(r.get('status','')).lower()
+        if status=='canceled':status='cancelled'
         url=r.get('content',{}).get('video_url','')
-        return dict(status=r['status'],url=url if url.startswith('https://') else '')
+        return dict(status=status,url=url if url.startswith('https://') else '')
     return remote(ARK,config('ARK_KEY'),dict(model=config('SEEDANCE_MODEL'),
         content=[dict(type='text',text='用简洁教学动画可视化以下知识点，中文讲解：'+script[:1200])]))['id']
