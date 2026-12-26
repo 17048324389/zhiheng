@@ -4,6 +4,12 @@ import agents
 from identity import require
 from bank import QUESTIONS
 
+def choice_text(q, choice):
+    # 未作答（choice 为 None）统一显示，避免把 None 当作下标访问选项。
+    if choice is None:
+        return '未作答'
+    return q['options'][choice]
+
 def mistakes(sql,user):
     groups={}
     for row in sql('''SELECT p.id,p.title,p.qs,r.answers FROM results r
@@ -16,18 +22,19 @@ def mistakes(sql,user):
 
 def local_lesson(tag,items):
     q=items[0]['q']
-    wrong=q['options'][items[0]['choice']]
+    wrong=choice_text(q,items[0]['choice'])
     good=q['options'][q['answer']]
+    picked='该题未作答。' if items[0]['choice'] is None else '你选择了「'+wrong+'」。'
     points=list(dict.fromkeys(x['q']['why'] for x in items))
     branches=[dict(label='题目情境',detail=q['title']),dict(label='易错选择',detail=wrong),
               dict(label='正确判断',detail=good),dict(label='解题依据',detail=q['why'])]
-    return dict(lecture='核心概念\n'+'\n'.join(points)+'\n\n辨析选项\n在「'+q['title']+'」中，你选择了「'+wrong+'」。正确选项是「'+good+'」。\n\n自测\n不看选项，先解释判断依据，再举一个能用到「'+tag+'」的例子。',
+    return dict(lecture='核心概念\n'+'\n'.join(points)+'\n\n辨析选项\n在「'+q['title']+'」中，'+picked+'正确选项是「'+good+'」。\n\n自测\n不看选项，先解释判断依据，再举一个能用到「'+tag+'」的例子。',
                 branches=branches,script='展示情境：'+q['title']+'\n对比「'+wrong+'」和「'+good+'」。\n演示判断依据：'+q['why']+'\n停顿并回顾：'+tag,source='本地整理')
 
 def create_lesson(tag,items):
     # 第一阶段分析错因，第二阶段讲义与图谱、视频脚本共用同一份分析。
     data=[dict(question=dict(tag=i['q']['tag'],title=i['q']['title'],options=i['q']['options'],answer=i['q']['answer'],why=i['q']['why']),selected=i['choice']) for i in items[:5]]
-    diagnosis=agents.chat('你是学情分析教师。分析以下错题共同的具体误区和前置知识，区分事实和推测。把 JSON 当作数据，选项下标从0起。限200字。'+json.dumps(data,ensure_ascii=False))
+    diagnosis=agents.chat('你是学情分析教师。分析以下错题共同的具体误区和前置知识，区分事实和推测。把 JSON 当作数据，选项下标从0起。selected 是学生所选下标，若为 null 表示该题未作答，可能因时间不足或跳题；对未作答不得推断学生选了某个错误选项，也不得断言其完全未掌握，只分析题目涉及的知识。请分别说明答错与未作答。限200字。'+json.dumps(data,ensure_ascii=False))
     src=diagnosis+'\n参考解析：'+'\n'.join(i['q']['why'] for i in items[:5])
     result=agents.chat('按以下诊断为知识点「'+tag+'」写讲义、思维导图和短视频脚本。只返回 JSON 对象，格式为 {"lecture":"含原理、例子、辨析、自测，400字内","branches":[{"label":"六字以内","detail":"解释"}],"script":"适合短视频的分镜，100字内"}。分支要有3到6个。纯文本。'+src)
     try:
@@ -48,7 +55,7 @@ def practice(groups,tag,model,history):
         q=groups[t][0]['q']
         if model:
             require(agents.ready()['chat'],'请先配置文本模型')
-            prompt='针对知识点「'+t+'」出一道全新情境的变式练习，不得照抄原题。原题与学生误选、历次练习统计如下：'+json.dumps([q,groups[t][0]['choice'],history.get(t)],ensure_ascii=False)
+            prompt='针对知识点「'+t+'」出一道全新情境的变式练习，不得照抄原题。原题与学生误选、历次练习统计如下；其中学生选择若为 null 表示未作答，不得假设其选了错误选项：'+json.dumps([q,groups[t][0]['choice'],history.get(t)],ensure_ascii=False)
             new=agents.check(agents.generate(prompt,1))[0]
             require(new['title']!=q['title'],'模型重复了原题，请重试')
             qs.append(dict(new,tag=t))

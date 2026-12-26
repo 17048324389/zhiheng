@@ -1,6 +1,6 @@
 """AI 模块离线单元测试。用 mock 替换 agents.remote，全程无真实网络与密钥。"""
-import json, os, pathlib, sys, urllib.error, unittest
-from unittest.mock import patch
+import io, json, os, pathlib, sys, urllib.error, unittest
+from unittest.mock import patch, Mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import agents, learning
@@ -294,6 +294,196 @@ class TestTutor(unittest.TestCase):
             out = learning.tutor('讲解', groups, next(iter(groups)))
         self.assertEqual(out['text'], '数字人回复')
         self.assertEqual(out['video'], 'https://x/v.mp4')
+
+
+class TestMistakesUnanswered(unittest.TestCase):
+    def _groups(self, answers):
+        qs = QUESTIONS[:len(answers)]
+        rows = [dict(id=1, title='测验', qs=json.dumps(qs, ensure_ascii=False),
+                     answers=json.dumps(answers))]
+        def sql(query, params=()):
+            return rows
+        return learning.mistakes(sql, 'student@dlmu.edu.cn')
+
+    def test_all_unanswered(self):
+        g = self._groups([None, None])
+        self.assertEqual(len(g), 2)
+        self.assertTrue(all(item['choice'] is None for items in g.values() for item in items))
+
+    def test_partial_unanswered(self):
+        g = self._groups([None, QUESTIONS[1]['answer']])
+        self.assertEqual(len(g), 1)
+        self.assertIsNone(next(iter(g.values()))[0]['choice'])
+
+    def test_mixed_wrong_and_unanswered(self):
+        g = self._groups([None, 1])
+        self.assertEqual(len(g), 2)
+        choices = [item['choice'] for items in g.values() for item in items]
+        self.assertIn(None, choices)
+        self.assertIn(1, choices)
+
+    def test_normal_wrong_answers(self):
+        g = self._groups([0, 1])
+        self.assertEqual(len(g), 2)
+        self.assertTrue(all(item['choice'] is not None for items in g.values() for item in items))
+
+    def test_all_correct_empty(self):
+        g = self._groups([QUESTIONS[0]['answer'], QUESTIONS[1]['answer']])
+        self.assertEqual(g, {})
+
+
+class TestNullChoiceLearning(unittest.TestCase):
+    def test_choice_text_helper(self):
+        q = QUESTIONS[0]
+        self.assertEqual(learning.choice_text(q, None), '未作答')
+        self.assertEqual(learning.choice_text(q, 0), q['options'][0])
+
+    def test_local_lesson_unanswered(self):
+        groups = make_groups(choice=None)
+        tag = next(iter(groups))
+        lesson = learning.local_lesson(tag, groups[tag])
+        self.assertEqual(len(lesson['branches']), 4)
+        self.assertIn('未作答', lesson['lecture'])
+        self.assertIn('该题未作答', lesson['lecture'])
+        self.assertEqual(lesson['branches'][1]['detail'], '未作答')
+        self.assertNotIn('你选择了', lesson['lecture'])
+
+    def test_local_lesson_wrong_answer(self):
+        groups = make_groups(choice=0)
+        tag = next(iter(groups))
+        lesson = learning.local_lesson(tag, groups[tag])
+        self.assertIn('你选择了', lesson['lecture'])
+
+    def test_practice_local_unanswered(self):
+        groups = make_groups(choice=None)
+        tag = next(iter(groups))
+        out = learning.practice(groups, tag, False, {})
+        self.assertEqual(len(out), 1)
+
+    def test_practice_model_unanswered(self):
+        groups = make_groups(choice=None)
+        tag = next(iter(groups))
+        different = dict(QUESTIONS[1], title='全新情境变式题', tag=tag)
+        with patch.dict(os.environ, CHAT_ENV), patch('agents.remote',
+                return_value=chat_resp(json.dumps([different], ensure_ascii=False))):
+            out = learning.practice(groups, tag, True, {})
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]['tag'], tag)
+
+    def test_create_lesson_unanswered(self):
+        groups = make_groups(choice=None)
+        tag = next(iter(groups))
+        obj = dict(lecture='讲义', branches=[dict(label='概念', detail='说明')] * 3, script='分镜')
+        captured = []
+        def fake_remote(*a):
+            captured.append(a)
+            if len(captured) == 1:
+                return chat_resp('诊断：含未作答')
+            return chat_resp(json.dumps(obj, ensure_ascii=False))
+        with patch.dict(os.environ, CHAT_ENV), patch('agents.remote', side_effect=fake_remote):
+            out = learning.create_lesson(tag, groups[tag])
+        self.assertEqual(out['source'], 'AI 生成 · 请核对')
+        first_prompt = captured[0][2]['messages'][0]['content']
+        self.assertIn('未作答', first_prompt)
+
+
+class FakeResponse:
+    def __init__(self, raw):
+        self.raw = raw
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        return False
+    def read(self):
+        return self.raw
+
+
+def http_error(code):
+    return urllib.error.HTTPError('https://example.com', code, 'err', {}, io.BytesIO(b''))
+
+
+class TestRemoteErrors(unittest.TestCase):
+    URL = 'https://example.com/chat'
+
+    def test_rate_limit(self):
+        with patch('urllib.request.urlopen', side_effect=http_error(429)):
+            with self.assertRaisesRegex(ValueError, '限流'):
+                agents.remote(self.URL, 'k', {})
+
+    def test_unauthorized(self):
+        with patch('urllib.request.urlopen', side_effect=http_error(401)):
+            with self.assertRaisesRegex(ValueError, '密钥'):
+                agents.remote(self.URL, 'k', {})
+
+    def test_forbidden(self):
+        with patch('urllib.request.urlopen', side_effect=http_error(403)):
+            with self.assertRaisesRegex(ValueError, '密钥'):
+                agents.remote(self.URL, 'k', {})
+
+    def test_server_error(self):
+        with patch('urllib.request.urlopen', side_effect=http_error(500)):
+            with self.assertRaisesRegex(ValueError, '500'):
+                agents.remote(self.URL, 'k', {})
+
+    def test_url_error(self):
+        with patch('urllib.request.urlopen', side_effect=urllib.error.URLError('down')):
+            with self.assertRaisesRegex(ValueError, '超时或网络'):
+                agents.remote(self.URL, 'k', {})
+
+    def test_timeout(self):
+        with patch('urllib.request.urlopen', side_effect=TimeoutError()):
+            with self.assertRaisesRegex(ValueError, '超时或网络'):
+                agents.remote(self.URL, 'k', {})
+
+    def test_bad_json(self):
+        with patch('urllib.request.urlopen', return_value=FakeResponse('坏数据'.encode('utf-8'))):
+            with self.assertRaisesRegex(ValueError, '无法解析'):
+                agents.remote(self.URL, 'k', {})
+
+    def test_success(self):
+        with patch('urllib.request.urlopen',
+                   return_value=FakeResponse(json.dumps({'ok': 1}).encode())):
+            self.assertEqual(agents.remote(self.URL, 'k', {}), {'ok': 1})
+
+
+class TestChatErrors(unittest.TestCase):
+    def test_whitespace_content(self):
+        with patch('agents.remote', return_value=chat_resp('   ')):
+            with self.assertRaisesRegex(ValueError, '空内容'):
+                agents.chat('p')
+
+    def test_none_content(self):
+        with patch('agents.remote', return_value=chat_resp(None)):
+            with self.assertRaisesRegex(ValueError, '空内容'):
+                agents.chat('p')
+
+    def test_empty_choices(self):
+        with patch('agents.remote', return_value={'choices': []}):
+            with self.assertRaisesRegex(ValueError, '结构异常'):
+                agents.chat('p')
+
+    def test_missing_message(self):
+        with patch('agents.remote', return_value={'choices': [{}]}):
+            with self.assertRaisesRegex(ValueError, '结构异常'):
+                agents.chat('p')
+
+    def test_missing_choices_key(self):
+        with patch('agents.remote', return_value={}):
+            with self.assertRaisesRegex(ValueError, '结构异常'):
+                agents.chat('p')
+
+
+class TestVideoRequery(unittest.TestCase):
+    def test_unavailable_then_requery_keeps_task(self):
+        mock_remote = Mock(return_value={'status': 'succeeded', 'content': {}})
+        with patch.dict(os.environ, VIDEO_ENV), patch('agents.remote', mock_remote):
+            first = agents.video('脚本', 'task-1')
+            second = agents.video('脚本', 'task-1')
+        self.assertEqual(first['status'], 'unavailable')
+        self.assertEqual(second['status'], 'unavailable')
+        self.assertEqual(mock_remote.call_count, 2)
+        for call in mock_remote.call_args_list:
+            self.assertIn('task-1', call.args[0])
 
 
 if __name__ == '__main__':

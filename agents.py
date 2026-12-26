@@ -11,8 +11,19 @@ def remote(url, key, data=None):
         raise ValueError('模型接口需要 HTTPS')
     req = urllib.request.Request(url, None if data is None else json.dumps(data).encode(),
         {'Authorization':'Bearer '+key,'Content-Type':'application/json'})
-    with urllib.request.urlopen(req,timeout=75) as r:
-        return json.load(r)
+    try:
+        with urllib.request.urlopen(req,timeout=75) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            raise ValueError('模型接口触发限流，请稍后再试') from None
+        if e.code in (401, 403):
+            raise ValueError('模型密钥无效或无权限，请检查 API Key') from None
+        raise ValueError(f'模型接口返回错误（{e.code}），请稍后重试或检查配置') from None
+    except (urllib.error.URLError, TimeoutError):
+        raise ValueError('连接模型超时或网络异常，请检查网络后重试') from None
+    except json.JSONDecodeError:
+        raise ValueError('模型返回内容无法解析，请稍后重试') from None
 
 def ready():
     return dict(chat=bool(config('CHAT_KEY') and config('CHAT_MODEL')),
@@ -21,7 +32,13 @@ def ready():
 def chat(prompt):
     res = remote(config('CHAT_URL') or 'https://ark.cn-beijing.volces.com/api/v3/chat/completions',
         config('CHAT_KEY'),dict(model=config('CHAT_MODEL'),messages=[dict(role='user',content=prompt)]))
-    return res['choices'][0]['message']['content'].strip()
+    try:
+        content = res['choices'][0]['message']['content']
+    except (KeyError, IndexError, TypeError):
+        raise ValueError('模型返回结构异常，请稍后重试或更换模型') from None
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError('模型返回了空内容，请稍后重试')
+    return content.strip()
 
 def _slice_json(text, open_ch, close_ch):
     start = text.find(open_ch)
