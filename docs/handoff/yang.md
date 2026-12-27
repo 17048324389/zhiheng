@@ -143,7 +143,37 @@ flowchart LR
 
 ---
 
-## 10. 待办与集成注意事项
+## 10. Round 3 联调修复（12/27，真实后端 `origin/feat/exam-v2` `405aa82` / `999d0bb` 验收）
+
+- **`web/app.js` + `web/style.css`**：
+  - `api()` 保留结构化错误字段（`code`、`status`、`network`、`data`、`revision`），且抛错前仍先执行 `syncClock(x)` 对齐服务端时间。
+  - `stats(a)` 支持 4 项统计布局（`.stats-4`：桌面 4 列 / 手机 2×2），修复第 4 项图标索引越界（`icon(i%4)`）。
+  - 学生端考试大厅保留被教师临时暂停的试卷（`已暂停` 徽章 + `查看状态` 按钮），不再从大厅消失；教师端 `已关闭` 文案与筛选标签保持不变。
+  - 新增 `.conflict-card`、`.conflict-diff`、`.conflict-row`、`.conflict-actions`、`.paused-card`、`.paused-meta`、`.video-warn-box`、`.ico.slate` 响应式样式。
+- **`web/study.js`**：
+  - `/draft` 与 `/submit` 均强制携带非负整数 `revision`；`submitExam()` 先等待在途 `draftSyncPromise` 完成并同步未保存的非空作答，再提交 `{id, answers, revision}`；按 `e.code` 路由 `DRAFT_CONFLICT`、`EXAM_PAUSED`、`EXAM_EXPIRED`、`ALREADY_SUBMITTED`、`EXAM_NOT_STARTED`、`INVALID_REVISION`，异常时绝不清除 `localStorage` 草稿。
+  - 跨设备 `DRAFT_CONFLICT` 专用面板 `#conflictCard`：停止静默重试、拉取云端草稿对比差异（支持展开/收起）、冲突未解禁止交卷；提供「使用云端答案」「保留本机并覆盖云端」（需 `confirm` 二次确认）「取消交卷」三项操作。
+  - 专用 `EXAM_PAUSED` / `EXAM_EXPIRED` / `EXAM_NOT_STARTED` 页面（`.paused-card`），绝不再显示「试卷加载失败」；新增轻量 `POST /state` 状态检查（`visibilitychange` / `focus` / `online` / 15s 定时器，退出即清理）。
+  - 学生复盘扩展为 4 项独立统计：`成绩` / `正确` / `错误` / `未作答`（有错误或未作答时保留「重做本次错题」）。
+  - 讲解视频新增 `creating` 与 `unknown`（`VIDEO_CREATE_UNKNOWN`）状态：不确定时展示 `.video-warn-box` 并锁定禁用 `#movieBtn` 防止重复计费；明确 `VIDEO_CREATE_FAILED` 允许重新确认创建。
+- **Pass A — `zhiheng-mobile-v2` 独立回归（基线 `ce0252f`）**：
+  - `tests/demo.py`：`PASS`
+  - `tests/school.py`：`SCHOOL FLOW PASS: codes, setup, input, exam` / `SCHOOL PASS`
+  - `tests/test_models.py`：`Ran 48 tests in 0.086s` / `OK`
+  - `tests/test_mobile_ui.py`：`MOBILE UI PASS`（新增 `revision` 校验、在途 `/draft` 等待、`DRAFT_CONFLICT` 差异/确认/覆盖/采用云端、`EXAM_PAUSED` 暂停与恢复、4 项复盘统计、视频 `creating`/`unknown`/`VIDEO_CREATE_FAILED`）
+- **Pass B — 隔离工作树真实联调（`origin/feat/exam-v2` `999d0bb`，含 `405aa82`）**：
+  - `tests/demo.py`：`PASS`
+  - `tests/school.py`：`SCHOOL FLOW PASS: codes, setup, input, exam` / `SCHOOL PASS`
+  - `tests/test_exam.py`：`Ran 22 tests in 18.449s` / `OK`
+  - `tests/test_mobile_ui.py`：`MOBILE UI PASS`
+  - 真实双端 Playwright E2E（独立教师/设备 A/设备 B 上下文，直连真实 `server.py`）：
+    - `E2E-1 DRAFT_CONFLICT PASS (rev_b=3, score=100)`（设备 B 保存 3 道正解 → 设备 A 旧 `rev=0` 交卷触发真实 `DRAFT_CONFLICT` → 拒绝静默覆盖 → 采用云端 → 实测得分 `100 分`）
+    - `E2E-2 PAUSE_RESUME PASS`（教师暂停进行中试卷 → 学生轮询 `/state` 进入专用「考试已暂停」页 → 教师重开 → 学生点击「查询最新状态」恢复作答并保留 `[1]`）
+  - 联调临时工作树已执行 `git worktree remove --force` 清理干净，未修改 `feat/mobile-v2` 后端文件。
+
+---
+
+## 11. 待办与集成注意事项
 
 - 当前 PR #4（`integration/grade-review`）仍为 `OPEN`，本分支 `feat/mobile-v2` **暂未向 `main` 提 PR**；待 PR #4 合并后再统一变基/提 PR。
 - 后续仍需补充：真实 Android 物理真机验收（含不同厂商挖孔屏/中文语音包/软键盘高度）、真实 QQ 邮箱 SMTP 收信联调及真实模型/视频接口联调。

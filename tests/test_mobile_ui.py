@@ -1070,8 +1070,9 @@ def main():
 
             v2_page.route("**/paper", mock_paper_closed)
             v2_page.evaluate("openPaper(903, true)")
-            v2_page.wait_for_selector(".exam-locked-banner")
-            assert v2_page.locator(".choice").first.is_disabled(), "临时关闭试卷时选项必须禁用"
+            v2_page.wait_for_selector(".paused-card")
+            assert "考试已暂停" in v2_page.inner_text("body"), "临时关闭试卷应显示专用考试已暂停页"
+            assert "试卷加载失败" not in v2_page.inner_text("body"), "临时关闭试卷不应显示试卷加载失败"
             v2_page.unroute("**/paper", mock_paper_closed)
 
             # 10d-1) 已截止试卷打开时直接锁定且不死循环轮询
@@ -1096,8 +1097,8 @@ def main():
 
             v2_page.route("**/paper", mock_paper_already_expired)
             v2_page.evaluate("openPaper(904, true)")
-            v2_page.wait_for_selector(".exam-locked-banner")
-            assert v2_page.locator(".choice").first.is_disabled(), "已截止试卷打开时选项必须禁用"
+            v2_page.wait_for_selector(".paused-card")
+            assert "已截止" in v2_page.inner_text("body"), "已截止试卷应显示专用已截止页面"
             v2_page.wait_for_timeout(1200)
             assert len(expired_calls_static) == 1, f"已截止试卷不应死循环轮询 /paper: {len(expired_calls_static)}"
             v2_page.unroute("**/paper", mock_paper_already_expired)
@@ -1279,6 +1280,9 @@ def main():
             assert len(submitted_payloads) == 1 and submitted_payloads[0].get("answers") == [1, None], (
                 f"部分未作答 POST /submit 载荷不符: {submitted_payloads!r}"
             )
+            assert type(submitted_payloads[0].get("revision")) is int and submitted_payloads[0]["revision"] >= 0, (
+                f"POST /submit 缺少非负整数 revision: {submitted_payloads[0]!r}"
+            )
 
             # 2) 全部未作答（[null, null]）正式交卷：确认文案含“还有 2 道题未作答，未答题不得分”，请求允许全 null
             v21_page.evaluate("openPaper(911, true)")
@@ -1294,10 +1298,304 @@ def main():
             assert len(submitted_payloads) == 2 and submitted_payloads[1].get("answers") == [None, None], (
                 f"全空正式交卷 POST /submit 载荷不符: {submitted_payloads!r}"
             )
+            assert type(submitted_payloads[1].get("revision")) is int and submitted_payloads[1]["revision"] >= 0, (
+                f"全空 POST /submit 缺少非负整数 revision: {submitted_payloads[1]!r}"
+            )
             v21_page.unroute("**/submit", mock_submit_capture)
             v21_page.unroute("**/paper", mock_paper_auto_null_draft)
             v21_page.close()
             v2_page.close()
+
+            # --- 11. Round 3 联调修复验证：revision、跨设备 DRAFT_CONFLICT、在途等待、EXAM_PAUSED、四项复盘、视频 creating/unknown/failed ---
+            r3_page = context.new_page()
+            r3_page.set_default_timeout(5000)
+            r3_page.on("pageerror", lambda e: errors.append(f"r3 pageerror: {e}"))
+            r3_dialogs = []
+            r3_dialog_accept = {"val": True}
+            r3_page.on("dialog", lambda d: (r3_dialogs.append(d.message), d.accept() if r3_dialog_accept["val"] else d.dismiss()))
+            r3_page.goto(URL)
+            r3_page.wait_for_selector(".hero")
+
+            # 11a) 在途 /draft + 立即交卷等待同步完成并携带最新 revision
+            r3_end = int(time.time()) + 600
+            r3_submit_payloads = []
+            def mock_r3_paper_inflight(route):
+                route.fulfill(
+                    status=200,
+                    content_type="application/json; charset=utf-8",
+                    body=json.dumps({
+                        "qs": [{"title": "在途同步题", "options": ["A", "B", "C", "D"]}],
+                        "now": int(time.time()), "endAt": r3_end, "active": 1, "expired": False,
+                        "draft": {"answers": [None], "revision": 0, "updatedAt": int(time.time())},
+                    }, ensure_ascii=False),
+                )
+            def mock_r3_submit_ok(route):
+                r3_submit_payloads.append(route.request.post_data_json)
+                route.fulfill(status=200, content_type="application/json; charset=utf-8", body="{}")
+
+            r3_page.route("**/paper", mock_r3_paper_inflight)
+            r3_page.route("**/submit", mock_r3_submit_ok)
+            r3_page.evaluate("openPaper(930, true)")
+            r3_page.wait_for_selector(".choice")
+            # 在浏览器端注入一次 250ms 异步延迟的 fetch('/draft')，验证 submitExam 等待在途 Promise 并提交 revision=3
+            r3_page.evaluate("""() => {
+                const origFetch = window.fetch.bind(window);
+                window.__draftReqRevs = [];
+                window.fetch = async (url, init) => {
+                    if (String(url).endsWith('/draft')) {
+                        const body = JSON.parse(init.body || '{}');
+                        window.__draftReqRevs.push(body.revision);
+                        await new Promise(r => setTimeout(r, 250));
+                        return new Response(JSON.stringify({
+                            saved: true, revision: 3, updatedAt: Math.floor(Date.now()/1000),
+                            now: Math.floor(Date.now()/1000), endAt: R.endAt, active: 1, expired: false
+                        }), {status: 200, headers: {'Content-Type': 'application/json'}});
+                    }
+                    return origFetch(url, init);
+                };
+                window.__restoreFetch = () => { window.fetch = origFetch; };
+            }""")
+            r3_page.locator(".choice").nth(1).click()
+            r3_page.evaluate("submitExam($('submitExamBtn'))")
+            r3_page.wait_for_timeout(550)
+            assert len(r3_submit_payloads) == 1, f"在途等待交卷应发送 1 次 POST /submit: {r3_submit_payloads}"
+            assert r3_submit_payloads[0].get("revision") == 3, (
+                f"submitExam 未等待在途 /draft 确认后的 revision=3: {r3_submit_payloads[0]}"
+            )
+            r3_page.evaluate("window.__restoreFetch && window.__restoreFetch()")
+            r3_page.unroute("**/submit", mock_r3_submit_ok)
+            r3_page.unroute("**/paper", mock_r3_paper_inflight)
+
+            # 11b) 跨设备 DRAFT_CONFLICT（/draft + /submit）：差异展开/收起、禁止交卷、使用云端答案、保留本机需 confirm
+            r3_cloud_ans = [2, 0]
+            r3_draft_calls = []
+            def mock_r3_paper_conflict(route):
+                call_idx = getattr(mock_r3_paper_conflict, "n", 0)
+                mock_r3_paper_conflict.n = call_idx + 1
+                cloud_rev = 0 if call_idx == 0 else 2
+                cloud_a = [None, None] if call_idx == 0 else r3_cloud_ans
+                route.fulfill(
+                    status=200, content_type="application/json; charset=utf-8",
+                    body=json.dumps({
+                        "qs": [
+                            {"title": "冲突测试题 1", "options": ["A1", "B1", "C1", "D1"]},
+                            {"title": "冲突测试题 2", "options": ["A2", "B2", "C2", "D2"]},
+                        ],
+                        "now": int(time.time()), "endAt": r3_end, "active": 1, "expired": False,
+                        "draft": {"answers": cloud_a, "revision": cloud_rev, "updatedAt": int(time.time())},
+                    }, ensure_ascii=False),
+                )
+            def mock_r3_draft_conflict(route):
+                body = route.request.post_data_json
+                r3_draft_calls.append(body)
+                if body.get("revision") == 2:
+                    route.fulfill(
+                        status=200, content_type="application/json; charset=utf-8",
+                        body=json.dumps({
+                            "saved": True, "revision": 3, "updatedAt": int(time.time()),
+                            "now": int(time.time()), "endAt": r3_end, "active": 1, "expired": False,
+                        }, ensure_ascii=False),
+                    )
+                else:
+                    route.fulfill(
+                        status=400, content_type="application/json; charset=utf-8",
+                        body=json.dumps({"error": "草稿已在其他设备更新，请核对差异", "code": "DRAFT_CONFLICT", "revision": 2}, ensure_ascii=False),
+                    )
+
+            r3_page.route("**/paper", mock_r3_paper_conflict)
+            r3_page.route("**/draft", mock_r3_draft_conflict)
+            r3_page.evaluate("openPaper(931, true)")
+            r3_page.wait_for_selector(".choice")
+            r3_page.locator(".choice").first.click()
+            r3_page.wait_for_selector("#conflictCard")
+            check_viewports(r3_page, "conflict-card")
+            check_viewports(r3_page, "conflict-card-landscape", LANDSCAPE_VIEWPORTS)
+            check_zoom_130(r3_page, "conflict-card")
+
+            assert r3_page.locator(".conflict-diff").count() == 1, "冲突卡片应默认展示差异"
+            click_text(r3_page, "收起差异")
+            r3_page.wait_for_timeout(80)
+            assert r3_page.locator(".conflict-diff").count() == 0, "收起差异后应隐藏 .conflict-diff"
+            click_text(r3_page, "查看差异")
+            r3_page.wait_for_selector(".conflict-diff")
+            r3_page.evaluate("index = 1; question()")
+            r3_page.wait_for_selector("#submitExamBtn")
+            assert r3_page.locator("#submitExamBtn").is_disabled(), "未解决冲突时交卷按钮必须禁用"
+
+            # 测试“保留本机并覆盖云端”：取消 confirm 不得发起覆盖请求；确认后携带 cloudRevision=2 覆盖
+            r3_dialogs.clear()
+            r3_dialog_accept["val"] = False
+            calls_before_keep = len(r3_draft_calls)
+            click_text(r3_page, "保留本机并覆盖云端")
+            r3_page.wait_for_timeout(150)
+            assert any("覆盖" in m for m in r3_dialogs), f"保留本机覆盖云端缺少确认弹窗: {r3_dialogs}"
+            assert len(r3_draft_calls) == calls_before_keep, "取消 confirm 后不得静默覆盖云端草稿"
+
+            r3_dialog_accept["val"] = True
+            click_text(r3_page, "保留本机并覆盖云端")
+            r3_page.wait_for_timeout(200)
+            assert r3_page.locator("#conflictCard").count() == 0, "确认覆盖成功后应退出冲突卡片"
+            assert r3_draft_calls[-1].get("revision") == 2, f"覆盖请求应携带 cloudRevision=2: {r3_draft_calls[-1]}"
+
+            # 再测“/submit 返回 DRAFT_CONFLICT -> 使用云端答案 -> 更新 revision -> 交卷成功”
+            r3_sub_conflict = []
+            def mock_r3_submit_conflict(route):
+                body = route.request.post_data_json
+                r3_sub_conflict.append(body)
+                if len(r3_sub_conflict) == 1:
+                    route.fulfill(
+                        status=400, content_type="application/json; charset=utf-8",
+                        body=json.dumps({"error": "交卷时检测到草稿冲突", "code": "DRAFT_CONFLICT", "revision": 2}, ensure_ascii=False),
+                    )
+                else:
+                    route.fulfill(status=200, content_type="application/json; charset=utf-8", body="{}")
+
+            r3_page.route("**/submit", mock_r3_submit_conflict)
+            r3_page.evaluate("index = 1; question()")
+            click_text(r3_page, "提交试卷")
+            r3_page.wait_for_selector("#conflictCard")
+            click_text(r3_page, "使用云端答案")
+            r3_page.wait_for_timeout(150)
+            assert r3_page.evaluate("() => A") == r3_cloud_ans, "使用云端答案后未采用云端作答"
+            assert r3_page.evaluate("() => draftRevision") == 2, "使用云端答案后未同步 cloudRevision"
+            r3_page.evaluate("index = 1; question()")
+            click_text(r3_page, "提交试卷")
+            r3_page.wait_for_timeout(250)
+            assert len(r3_sub_conflict) == 2 and r3_sub_conflict[1].get("revision") == 2, (
+                f"采用云端后交卷应携带 revision=2: {r3_sub_conflict}"
+            )
+            r3_page.unroute("**/submit", mock_r3_submit_conflict)
+            r3_page.unroute("**/draft", mock_r3_draft_conflict)
+            r3_page.unroute("**/paper", mock_r3_paper_conflict)
+
+            # 11c) EXAM_PAUSED：打开返回暂停状态码 -> 专用“考试已暂停”页（非“试卷加载失败”），点击“查询最新状态”恢复
+            paused_state = {"active": 0}
+            def mock_r3_paper_paused(route):
+                if not paused_state["active"]:
+                    route.fulfill(
+                        status=400, content_type="application/json; charset=utf-8",
+                        body=json.dumps({"error": "考试已暂停", "code": "EXAM_PAUSED", "endAt": r3_end, "now": int(time.time())}, ensure_ascii=False),
+                    )
+                else:
+                    route.fulfill(
+                        status=200, content_type="application/json; charset=utf-8",
+                        body=json.dumps({
+                            "qs": [{"title": "恢复后的试题", "options": ["A", "B", "C", "D"]}],
+                            "now": int(time.time()), "endAt": r3_end, "active": 1, "expired": False,
+                            "draft": {"answers": [1], "revision": 4, "updatedAt": int(time.time())},
+                        }, ensure_ascii=False),
+                    )
+            state_checks = []
+            def mock_r3_state_paused(route):
+                resp = route.fetch()
+                data = resp.json()
+                state_checks.append(1)
+                data["papers"] = [
+                    {"id": 932, "title": "暂停恢复测验", "active": paused_state["active"], "start": 0, "endAt": r3_end, "expired": False, "grade": "软件工程一班", "count": 1, "result": None, "submitted": 0}
+                ]
+                route.fulfill(status=resp.status, content_type="application/json; charset=utf-8", body=json.dumps(data, ensure_ascii=False))
+
+            r3_page.route("**/paper", mock_r3_paper_paused)
+            r3_page.route("**/state", mock_r3_state_paused)
+            r3_page.evaluate("openPaper(932, true)")
+            r3_page.wait_for_selector(".paused-card")
+            paused_txt = r3_page.inner_text("body")
+            assert "考试已暂停" in paused_txt and "试卷加载失败" not in paused_txt, f"暂停页面文案异常: {paused_txt[:300]!r}"
+            check_viewports(r3_page, "paused-card")
+            check_viewports(r3_page, "paused-card-landscape", LANDSCAPE_VIEWPORTS)
+            check_zoom_130(r3_page, "paused-card")
+
+            paused_state["active"] = 1
+            click_text(r3_page, "查询最新状态")
+            r3_page.wait_for_selector(".choice")
+            assert len(state_checks) >= 1, "查询最新状态应调用 POST /state"
+            assert r3_page.evaluate("() => A") == [1], "恢复后应还原云端草稿答案"
+            r3_page.unroute("**/state", mock_r3_state_paused)
+            r3_page.unroute("**/paper", mock_r3_paper_paused)
+
+            # 11d) 学生复盘 4 项独立统计（1 正确、1 错误、2 未作答）
+            def mock_r3_review_4stats(route):
+                route.fulfill(
+                    status=200, content_type="application/json; charset=utf-8",
+                    body=json.dumps({
+                        "qs": [
+                            {"tag": "T1", "title": "题1", "options": ["A", "B", "C", "D"], "answer": 0, "why": "解析1"},
+                            {"tag": "T2", "title": "题2", "options": ["A", "B", "C", "D"], "answer": 1, "why": "解析2"},
+                            {"tag": "T3", "title": "题3", "options": ["A", "B", "C", "D"], "answer": 2, "why": "解析3"},
+                            {"tag": "T4", "title": "题4", "options": ["A", "B", "C", "D"], "answer": 3, "why": "解析4"},
+                        ],
+                        "answers": [0, 0, None, None],
+                        "score": 25,
+                        "wrong": 3,
+                        "script": "", "points": [],
+                    }, ensure_ascii=False),
+                )
+            r3_page.route("**/paper", mock_r3_review_4stats)
+            r3_page.evaluate("openPaper(933, true)")
+            r3_page.wait_for_selector(".stats.stats-4")
+            check_viewports(r3_page, "review-stats-4")
+            check_zoom_130(r3_page, "review-stats-4")
+            stats_txt = r3_page.locator(".stats.stats-4").inner_text()
+            for token in ["成绩", "25 分", "正确", "1 题", "错误", "未作答", "2 题"]:
+                assert token in stats_txt, f"四项复盘统计缺少 {token!r}: {stats_txt!r}"
+            assert r3_page.get_by_text("重做本次错题", exact=True).count() == 1, "含错误与未作答时应保留重做本次错题按钮"
+            r3_page.unroute("**/paper", mock_r3_review_4stats)
+
+            # 11e) 视频状态 creating / unknown (VIDEO_CREATE_UNKNOWN 禁用按钮) / failed (VIDEO_CREATE_FAILED 允许重试)
+            def mock_r3_state_vid(route):
+                resp = route.fetch()
+                data = resp.json()
+                data["models"]["video"] = True
+                route.fulfill(status=resp.status, content_type="application/json; charset=utf-8", body=json.dumps(data, ensure_ascii=False))
+            def mock_r3_lesson_vid(route):
+                route.fulfill(
+                    status=200, content_type="application/json; charset=utf-8",
+                    body=json.dumps({
+                        "lesson": {"lecture": "讲义", "script": "脚本", "source": "本地整理", "branches": [{"label": "分支", "detail": "说明"}]},
+                        "hasTask": False,
+                    }, ensure_ascii=False),
+                )
+            r3_vid_seq = [
+                (200, {"status": "creating", "message": "任务创建中，请稍候"}),
+                (502, {"status": "unknown", "code": "VIDEO_CREATE_UNKNOWN", "message": "创建结果不确定，禁止重复创建以免重复计费"}),
+                (502, {"status": "failed", "code": "VIDEO_CREATE_FAILED", "message": "任务创建明确失败，可重新确认"}),
+            ]
+            r3_vid_idx = {"i": 0}
+            def mock_r3_video(route):
+                code, payload = r3_vid_seq[min(r3_vid_idx["i"], len(r3_vid_seq) - 1)]
+                r3_vid_idx["i"] += 1
+                route.fulfill(status=code, content_type="application/json; charset=utf-8", body=json.dumps(payload, ensure_ascii=False))
+
+            r3_page.route("**/state", mock_r3_state_vid)
+            r3_page.route("**/lesson", mock_r3_lesson_vid)
+            r3_page.route("**/video", mock_r3_video)
+            r3_page.evaluate("refresh()")
+            r3_page.wait_for_timeout(120)
+            click_text(r3_page, "学习空间")
+            r3_page.locator(".topicCard").first.click()
+            r3_page.wait_for_selector("text=讲解视频")
+            click_text(r3_page, "讲解视频")
+
+            # creating
+            click_text(r3_page, "使用 Seedance 生成视频")
+            r3_page.wait_for_selector("#movie")
+            assert "查询创建进度" in r3_page.locator("#movieBtn").inner_text(), "creating 状态按钮应提示查询创建进度"
+            # unknown -> VIDEO_CREATE_UNKNOWN 展示 warning 并禁用重复创建按钮
+            r3_page.locator("#movieBtn").click()
+            r3_page.wait_for_selector(".video-warn-box")
+            assert r3_page.locator("#movieBtn").is_disabled(), "unknown/VIDEO_CREATE_UNKNOWN 时必须禁用重复创建按钮"
+            # failed -> 通过真实 /video 返回 VIDEO_CREATE_FAILED 验证允许重新发起确认
+            r3_page.evaluate("resource.hasTask=false; resource.taskStatus=''; videoState=null; material(1);")
+            click_text(r3_page, "使用 Seedance 生成视频")
+            r3_page.wait_for_selector("#movie")
+            r3_page.wait_for_timeout(120)
+            assert "使用 Seedance 生成视频" in r3_page.locator("#movieBtn").inner_text(), "VIDEO_CREATE_FAILED 后按钮应恢复为重新生成"
+            assert not r3_page.locator("#movieBtn").is_disabled(), "VIDEO_CREATE_FAILED 后应允许重新点击确认生成"
+
+            r3_page.unroute("**/video", mock_r3_video)
+            r3_page.unroute("**/lesson", mock_r3_lesson_vid)
+            r3_page.unroute("**/state", mock_r3_state_vid)
+            r3_page.close()
 
             assert not errors, f"检测到未捕获前端错误: {errors}"
             print("MOBILE UI PASS")

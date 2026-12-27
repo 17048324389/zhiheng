@@ -20,19 +20,34 @@ async function api(op,d={}){
   try{
     r=await fetch('/'+op,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)})
   }catch(_){
-    throw Error('网络异常或本地服务未启动，请稍后重试')
+    const err=new Error('网络异常或本地服务未启动，请稍后重试')
+    err.code='NETWORK_ERROR';err.network=true;err.status=0;err.data={}
+    throw err
   }
   const text=await r.text()
   let x
   try{
     x=text?JSON.parse(text):{}
   }catch(_){
-    throw Error('服务返回异常（HTTP '+r.status+'），请稍后重试')
+    const err=new Error('服务返回异常（HTTP '+r.status+'），请稍后重试')
+    err.code='INVALID_JSON';err.status=r.status;err.data={}
+    throw err
   }
   syncClock(x)
-  if(x.login){demo=x.demo;login();throw Error('请重新登录')}
-  if(x.error)throw Error(x.error)
-  if(!r.ok)throw Error('请求失败（HTTP '+r.status+'），请稍后重试')
+  if(x.login){
+    demo=x.demo;login()
+    const err=new Error('请重新登录')
+    err.code='LOGIN_REQUIRED';err.status=r.status;err.data=x
+    throw err
+  }
+  if(x.error||!r.ok){
+    const err=new Error(x.error||('请求失败（HTTP '+r.status+'），请稍后重试'))
+    err.status=r.status
+    err.code=typeof x.code==='string'?x.code:''
+    err.data=x
+    if(typeof x.revision==='number')err.revision=x.revision
+    throw err
+  }
   return x
 }
 window.onunhandledrejection=e=>toast(e.reason?.message||'请检查本地服务')
@@ -207,7 +222,7 @@ async function go(i){
     showError(e.message||'请求失败，请稍后重试','go('+i+')',i)
   }
 }
-const stats=a=>`<div class="stats">${a.map(([k,v],i)=>`<div><span class="ico ${['','mint','orange'][i]}">${icon(i+1)}</span><div><small>${esc(k)}</small><b>${v}</b></div></div>`).join('')}</div>`
+const stats=a=>`<div class="stats${a.length>=4?' stats-4':''}">${a.map(([k,v],i)=>`<div><span class="ico ${['','mint','orange','slate'][i%4]}">${icon(i%4)}</span><div><small>${esc(k)}</small><b>${v}</b></div></div>`).join('')}</div>`
 // 仅在后端返回 S.setup 时展示校园配置状态卡片，避免误导未配置环境
 function setupCard(){
   if(role!='admin'||!S.setup)return ''
@@ -223,10 +238,11 @@ function setupCard(){
 function hall(filter=0){
   const stu=role=='student',ad=role=='admin',all=S.papers,done=all.filter(p=>p.result),pending=all.filter(p=>!p.result&&p.active&&!isPaperExpired(p))
   const current=pending.filter(p=>p.start<=now()),future=pending.filter(p=>p.start>now()).sort((a,b)=>a.start-b.start)
+  const paused=all.filter(p=>!p.result&&!p.active&&!isPaperExpired(p))
   const endedUnsub=all.filter(p=>!p.result&&isPaperExpired(p))
   const top=current[0]||future[0]
   let hero=stu?['考试大厅',current.length?'有 '+current.length+' 场考试可以开始':'暂无进行中的考试',current.length?'开始考试':'考试安排',current.length?'openPaper('+top.id+')':'schedule()']:ad?['平台概览',S.users.length+' 个账号 · '+(S.classes.length?S.classes.length+' 个班级':'待配置班级'),'管理账号','go(1)']:['考试管理','发布试卷，查看各班答题情况','＋ 创建试卷','go(1)']
-  const list=stu?[current,future,done.concat(endedUnsub)][filter]:[all,all.filter(p=>p.active&&!isPaperExpired(p)),all.filter(p=>!p.active||isPaperExpired(p))][filter]
+  const list=stu?[current.concat(paused),future,done.concat(endedUnsub)][filter]:[all,all.filter(p=>p.active&&!isPaperExpired(p)),all.filter(p=>!p.active||isPaperExpired(p))][filter]
   const sums=stu?[['待考试',current.length],['未开始',future.length],['已完成',done.length]]:[['已发布',pending.length],['定时开考',future.length],['收到答卷',all.reduce((a,p)=>a+p.submitted,0)]]
   const timers=all.filter(p=>p.active&&!p.result&&(p.start>now()||(p.endAt&&p.endAt>now())))
   frame(`<section class="hero"><div><small>${esc(stu?S.grade:roles[role]+'工作台')}</small><h1>${hero[0]}</h1><p>${hero[1]}</p>${btn(hero[2]+'　→',hero[3],'')}</div>${art}</section>${stats(sums)}
@@ -236,16 +252,16 @@ function hall(filter=0){
   ${ad?setupCard()+`<h2>服务配置</h2><div class="card stack">${['chat','video','avatar'].map((k,i)=>`<div class="between">${['文本模型','Seedance','学衡数字人'][i]}<span class="${S.models[k]?'badge-ok':'badge-warn'}">${S.models[k]?'已配置':'未配置'}</span></div>`).join('')}</div>`:''}`,0)
   startCountdownTimer(timers,()=>hall(filter))
 }
-// 试卷卡片：兼容无 endAt 不限时旧数据，并区分未开始、进行中、已关闭、已截止状态
+// 试卷卡片：兼容无 endAt 不限时旧数据，并区分未开始、进行中、已暂停/已关闭、已截止状态
 function paperTile(p){
   const stu=role=='student',expired=isPaperExpired(p),after=p.start>now()
-  const label=p.result?'已完成':expired?'已截止':!p.active?'已关闭':after?'未开始':'进行中'
-  const pillCls=label=='进行中'?'mint':label=='未开始'?'badge-info':label=='已截止'?'badge-err':label=='已关闭'?'badge-warn':''
+  const label=p.result?'已完成':expired?'已截止':!p.active?(stu?'已暂停':'已关闭'):after?'未开始':'进行中'
+  const pillCls=label=='进行中'?'mint':label=='未开始'?'badge-info':label=='已截止'?'badge-err':(label=='已暂停'||label=='已关闭')?'badge-warn':''
   const showStartCountdown=after&&!p.result&&p.active&&!expired
   const showEndCountdown=!!(p.endAt&&p.endAt>now()&&p.active&&!p.result&&!after)
   const metaRight=p.result?p.result.score+' 分':stu?(p.endAt?'限时作答':'不限时'):p.submitted+' 份答卷'
   const teacherToggle=stu?'':(expired?'<button disabled>已截止不可重开</button>':btn(p.active?'关闭':'开放','switchPaper('+p.id+',this)',''))
-  const actionBtn=stu?(p.result?btn('查看复盘','openPaper('+p.id+')','primary'):expired?'<span class="muted">已截止</span>':after?'<span class="muted">等待开考</span>':btn('进入考试','openPaper('+p.id+')','primary')):btn('查看试题','openPaper('+p.id+')','')
+  const actionBtn=stu?(p.result?btn('查看复盘','openPaper('+p.id+')','primary'):expired?'<span class="muted">已截止</span>':!p.active?btn('查看状态','openPaper('+p.id+')',''):after?'<span class="muted">等待开考</span>':btn('进入考试','openPaper('+p.id+')','primary')):btn('查看试题','openPaper('+p.id+')','')
   return `<article class="card paper"><div class="between wrap"><span class="pill ${pillCls}">${label}</span><small>${esc(p.grade)}</small></div>
   <h3>${esc(p.title)}</h3><small>${p.count} 道单选题　·　满分 100 分</small>
   <p class="muted">${svg('clock',15)} <span>${when(p.start)}${p.endAt?' · 截止 '+when(p.endAt):''}</span>${showStartCountdown?` <span class="countdown-pill" data-countdown="${p.start}">距开考 ${countdown(p.start)}</span>`:''}${showEndCountdown?` <span class="countdown-pill" data-end-countdown="${p.endAt}">剩余 ${countdown(p.endAt)}</span>`:''}</p>

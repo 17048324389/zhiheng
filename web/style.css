@@ -282,6 +282,7 @@ nav button.center.current svg{
 
 .grid,.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 .stats{grid-template-columns:repeat(3,minmax(0,1fr));margin-top:16px}
+.stats.stats-4{grid-template-columns:repeat(4,minmax(0,1fr))}
 .card,.stats>div{
   background:var(--card);
   border:1px solid var(--line);
@@ -295,6 +296,7 @@ nav button.center.current svg{
 .ico{width:46px;height:46px;border-radius:14px}
 .mint{color:var(--ok)!important;background:var(--ok-bg)!important;border-color:var(--ok-line)!important}
 .orange{background:var(--warn-bg);color:var(--warn)}
+.ico.slate{background:#f1f5f9;color:#475569}
 
 .pill{
   display:inline-flex;
@@ -1094,6 +1096,84 @@ details[open]>summary.q-summary .q-meta-row>span::before{transform:rotate(90deg)
 .topic-summary-meta>span{min-width:0;overflow-wrap:anywhere}
 .topic-summary-meta>b{flex-shrink:0;white-space:nowrap}
 
+/* Round 3 Shared: Draft Conflict, Paused Exam Card, Video Warning */
+.conflict-card{
+  background:#fffaf2;
+  border:1.5px solid var(--warn-line);
+  border-radius:var(--radius-md);
+  padding:16px;
+  box-shadow:var(--shadow-sm);
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  min-width:0;
+  color:var(--ink);
+}
+.conflict-diff{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  padding:10px 12px;
+  border-radius:12px;
+  background:#fff;
+  border:1px solid var(--line);
+  max-height:220px;
+  overflow:auto;
+  min-width:0;
+}
+.conflict-row{
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  padding:4px 0;
+  border-bottom:1px dashed var(--line-soft);
+  font-size:13px;
+  line-height:1.45;
+  overflow-wrap:anywhere;
+}
+.conflict-row:last-child{border-bottom:none}
+.conflict-actions{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.conflict-actions button{min-height:42px}
+
+.paused-card{
+  background:var(--card);
+  border:1.5px solid var(--warn-line);
+  border-radius:var(--radius-md);
+  padding:22px 20px;
+  box-shadow:var(--shadow-sm);
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+  min-width:0;
+}
+.paused-meta{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  flex-wrap:wrap;
+  color:var(--g);
+  font-size:13px;
+}
+
+.video-warn-box{
+  padding:12px 14px;
+  border-radius:12px;
+  background:var(--err-bg);
+  border:1.5px solid var(--err-line);
+  color:#9a2b23;
+  font-size:13.5px;
+  line-height:1.55;
+  min-width:0;
+  overflow-wrap:anywhere;
+}
+
 #toast{
   position:fixed;
   left:50%;
@@ -1171,7 +1251,8 @@ details[open]>summary.q-summary .q-meta-row>span::before{transform:rotate(90deg)
   .hero button{padding:9px 15px;font-size:14px}
 
   .stats{gap:8px;margin-top:12px}
-  .stats>div{display:block;padding:12px 10px;border-radius:14px}
+  .stats.stats-4{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .stats>div{display:block;padding:12px 10px;border-radius:14px;min-width:0}
   .stats .ico{display:none}
   .stats b{font-size:20px}
   .grid{grid-template-columns:1fr;gap:12px}
