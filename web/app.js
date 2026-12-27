@@ -130,7 +130,9 @@ async function busy(el,action,label='请稍候…'){
     el.innerHTML=old
   }
 }
-function login(adminMode=false){
+function login(adminMode=false,byPassword=false){
+  clearTutorSession()
+  const emailValue=$('email')?.value||''
   clearInterval(tabTimer)
   if(window.speechSynthesis?.speaking)speechSynthesis.cancel()
   S=null;topic='Android';grade='';startAt='';durationMinutes='';groups=[];records={};draft=[];paperTitle='';training=null;focusTopic=0
@@ -138,29 +140,31 @@ function login(adminMode=false){
   root.innerHTML=`<div class="login"><div class="intro">${brand}<div class="kicker">在线考试系统</div>
   <canvas id="room" aria-label="可旋转的立体考场"></canvas>
   <div class="tip" id="seat">左右拖动旋转考场 · 点选一张课桌</div></div>
-  <form class="form" onsubmit="event.preventDefault();sign(this)"><div class="between"><h1>欢迎来到知衡</h1><span class="pill">${demo?'演示环境':'校园版'}</span></div>
-  <p class="muted">${adminMode?'管理员使用独立账号登录，无需校园邮箱。':'学生和教师仅限海大邮箱，首次验证自动注册。'}</p>
-  ${demo?`<div class="tabs">${Object.entries(roles).map(([k,v])=>`<button type="button" onclick="sample('${k}',this)" class="${k=='student'?'sel':''}">${v}</button>`).join('')}</div>`:`<div class="tabs"><button type="button" class="${adminMode?'':'sel'}" onclick="login()">学生 / 教师</button><button type="button" class="${adminMode?'sel':''}" onclick="login(true)">管理员</button></div>`}
+  <form class="form" onsubmit="event.preventDefault();sign(this)"><div class="between"><h1>欢迎来到知衡</h1><span class="pill">${demo?'体验版':'校园版'}</span></div>
+  <p class="muted">${demo?'选择一个示例账号。验证码自动填入，不发送邮件。':adminMode?'管理员使用独立账号登录，无需校园邮箱。':'学生和教师请使用 @dlmu.edu.cn 邮箱，首次验证自动注册。'}</p>
+  ${demo?`<div class="sample-list" role="group" aria-label="体验账号">${Object.entries(roles).map(([k,v])=>`<button type="button" onclick="sample('${k}',this)" aria-pressed="${k==='student'}"><strong>${v}</strong><span>${k}@dlmu.edu.cn</span></button>`).join('')}</div>`:`<div class="tabs auth-tabs"><button type="button" class="${!adminMode&&!byPassword?'sel':''}" onclick="login()">验证码登录</button><button type="button" class="${byPassword?'sel':''}" onclick="login(false,true)">密码登录</button><button type="button" class="${adminMode?'sel':''}" onclick="login(true)">管理员</button></div>`}
   ${adminMode?`<label>管理员账号<input id="adminName" autocomplete="username" maxlength="64" required></label>
   <label>密码<input id="adminPassword" autocomplete="current-password" type="password" maxlength="128" required></label>`:`
-  <label>校园邮箱<input id="email" type="email" autocomplete="email" placeholder="学号或工号@dlmu.edu.cn" value="${demo?'student@dlmu.edu.cn':''}" required></label>
-  <label>邮箱验证码</label><div class="row otp"><input id="otp" placeholder="6 位验证码" required inputmode="numeric" maxlength="6" autocomplete="one-time-code"><button type="button" id="request" onclick="requestCode(this)">获取验证码</button></div>
+  ${demo?'<input id="email" type="hidden" value="student@dlmu.edu.cn">':'<label>校园邮箱<input id="email" type="email" autocomplete="email" placeholder="学号或工号@dlmu.edu.cn" required></label>'}
+  ${byPassword?`<label>登录密码<input id="userPassword" type="password" maxlength="128" autocomplete="current-password" required placeholder="输入登录密码"></label>`:`<label>邮箱验证码</label><div class="row otp"><input id="otp" placeholder="6 位验证码" required inputmode="numeric" maxlength="6" autocomplete="one-time-code"><button type="button" id="request" onclick="requestCode(this)">获取验证码</button></div>`}
   `}
-  <button class="primary wide" id="signin">${adminMode?'管理员登录':'验证并登录'}　→</button><div class="muted" id="hint">${demo?'示例邮箱仅用于演示，点获取验证码自动填入，不发送邮件。':adminMode?'仅限平台管理员使用。':'验证码 5 分钟内有效。教师身份由校园邮箱名单识别。'}</div></form></div>`
+  <button class="primary wide" id="signin">${adminMode?'管理员登录':byPassword?'登录':'验证并登录'}　→</button><div class="muted" id="hint" role="status">${demo?'使用真实邮箱？请在电脑上停止体验版，再打开「启动知衡校园版.cmd」。':adminMode?'仅限平台管理员使用。':byPassword?'忘记密码时，可切换至验证码登录。':'验证码 5 分钟内有效。教师身份由校园邮箱名单识别。'}</div></form></div>`
+  if(!demo&&$('email'))$('email').value=emailValue
   if(typeof classroom==='function')classroom()
 }
 function sample(k,b){
   $('email').value=k+'@dlmu.edu.cn';$('otp').value=''
-  const hint=$('hint');if(hint)hint.className='muted'
-  for(let el of b.parentElement.children)el.classList.toggle('sel',b==el)
+  const hint=$('hint');hint.className='muted';hint.textContent='已选择'+roles[k]+'，点击获取验证码后即可登录。'
+  for(let el of b.parentElement.children)el.setAttribute('aria-pressed',String(b===el))
 }
 function requestCode(el){return busy(el,async()=>{
   const hint=$('hint')
   try{
-    const r=await api('code',{email:$('email').value.trim()})
-    if(!el.isConnected)return
+    const email=$('email').value.trim()
+    const r=await api('code',{email})
+    if(!el.isConnected||$('email').value.trim()!==email)return
     if(hint)hint.className='muted'
-    if(r.sample){$('otp').value=r.sample;if(hint)hint.textContent='已填入演示验证码，请点击验证并登录。'}
+    if(r.sample){$('otp').value=r.sample;if(hint)hint.textContent='已填入体验验证码，请点击验证并登录。'}
     else{if(hint)hint.textContent='验证码已发送，请查收校园邮箱。';$('otp').focus()}
   }catch(e){
     if(hint){hint.className='bad';hint.textContent=e.message}
@@ -172,7 +176,11 @@ async function sign(form){
   await busy($('signin'),async()=>{
     try{
       if($('adminName'))await api('admin-login',{username:$('adminName').value.trim(),password:$('adminPassword').value})
-      else await api('login',{email:$('email').value.trim(),code:$('otp').value})
+      else{
+        const email=$('email').value.trim()
+        const result=$('userPassword')?await api('password-login',{email,password:$('userPassword').value}):await api('login',{email,code:$('otp').value})
+        if(result.needsPassword)return setupPassword(result.user)
+      }
       if(native)location.href='examapp://workspace'
       else await go(0)
     }catch(e){
@@ -181,15 +189,46 @@ async function sign(form){
     }
   },'登录中…')
 }
+function setupPassword(email){
+  root.innerHTML=`<dialog class="password-dialog" aria-labelledby="setupTitle">
+    <form class="stack" id="setupForm">
+      <div class="between">${brand}<span class="pill">邮箱已验证</span></div>
+      <h1 id="setupTitle">设置登录密码</h1>
+      <p class="muted">${esc(email)}<br>设置后，可使用密码或邮箱验证码登录。</p>
+      <input autocomplete="username" type="hidden" value="${esc(email)}">
+      <label>新密码<input type="password" id="firstPassword" placeholder="至少 8 位" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+      <label>确认密码<input type="password" id="repeatPassword" placeholder="再次输入密码" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+      <div role="alert" class="bad" id="setupError"></div>
+      <button class="primary wide" id="savePassword">保存并进入知衡</button>
+      <button type="button" class="link" onclick="logout()">返回登录</button>
+    </form></dialog>`
+  const dlg=root.querySelector('dialog')
+  dlg.oncancel=e=>e.preventDefault()
+  dlg.showModal()
+  $('setupForm').onsubmit=e=>{
+    e.preventDefault()
+    const password=$('firstPassword').value,error=$('setupError')
+    if(password!==$('repeatPassword').value){error.textContent='两次输入的密码不一致';return}
+    busy($('savePassword'),async()=>{
+      try{
+        await api('set-password',{password})
+        dlg.close()
+        if(native)location.href='examapp://workspace'
+        else await go(0)
+      }catch(err){error.textContent=err.message}
+    })
+  }
+}
 async function logout(){await api('logout');login()}
 function frame(body,tab=active,hide=false){
+  if($('actor'))closeTutor()
   clearInterval(tabTimer);active=tab
   if(window.speechSynthesis?.speaking)speechSynthesis.cancel()
   const menus=role=='student'?[['考试大厅','home'],['成绩复盘','review'],['学衡','spark'],['学习空间','learn'],['我的','person']]:
     role=='teacher'?[['考试管理','home'],['出题','create'],['考情分析','review'],['我的','person']]:[['平台概览','home'],['账号管理','people'],['回音壁','wall'],['我的','person']]
   let nav=menus.map(([name,key],i)=>btn(svg(key)+'<span>'+name+'</span>','go('+i+')',(i==tab?'current ':'')+(key=='spark'?'center':''))).join('')
   const initial=esc((S?.name||'?')[0])
-  root.innerHTML=`<header><div class="between">${brand}<div class="user">${demo?'<span class="pill">演示</span>':''}<small>${roles[role]}端</small><b>${esc(S?.name||'')}</b><span class="avatar">${initial}</span></div></div></header>
+  root.innerHTML=`<header><div class="between">${brand}<div class="user">${demo?'<span class="pill">体验版</span>':''}<small>${roles[role]}端</small><b>${esc(S?.name||'')}</b><span class="avatar">${initial}</span></div></div></header>
   <div class="page">${body}</div>${hide?'':`<nav aria-label="底部导航">${nav}</nav>`}`
   window.scrollTo(0,0)
 }
@@ -245,7 +284,12 @@ function hall(filter=0){
   const list=stu?[current.concat(paused),future,done.concat(endedUnsub)][filter]:[all,all.filter(p=>p.active&&!isPaperExpired(p)),all.filter(p=>!p.active||isPaperExpired(p))][filter]
   const sums=stu?[['待考试',current.length],['未开始',future.length],['已完成',done.length]]:[['已发布',pending.length],['定时开考',future.length],['收到答卷',all.reduce((a,p)=>a+p.submitted,0)]]
   const timers=all.filter(p=>p.active&&!p.result&&(p.start>now()||(p.endAt&&p.endAt>now())))
-  frame(`<section class="hero"><div><small>${esc(stu?S.grade:roles[role]+'工作台')}</small><h1>${hero[0]}</h1><p>${hero[1]}</p>${btn(hero[2]+'　→',hero[3],'')}</div>${art}</section>${stats(sums)}
+  const last=done.slice().sort((a,b)=>String(b.result.stamp).localeCompare(String(a.result.stamp)))[0]
+  const recent=stu&&!demo&&last?`<button type="button" class="recent-paper" onclick="openPaper(${last.id})">
+    <span class="ico">${svg('review',22)}</span><span><small>最近一次 · 复盘</small><strong>${esc(last.title)}</strong></span>
+    <b>${last.result.score} 分</b><span aria-hidden="true">›</span></button>`:''
+  if(stu&&!demo&&current.length)hero[1]=esc(top.title)+' · '+top.count+' 题'
+  frame(`<section class="hero"><div><small>${esc(stu?S.grade:roles[role]+'工作台')}</small><h1>${hero[0]}</h1><p>${hero[1]}</p>${btn(hero[2]+'　→',hero[3],'')}</div>${art}</section>${stats(sums)}${recent}
   <div class="between"><h2>${stu?'我的考试':'试卷列表'}</h2>${btn(svg('reload',16)+' 刷新','go(0)','link')}</div>
   ${tabs(stu?['进行中','即将开始','已完成']:['全部','已发布','已关闭'],filter,'hall')}
   ${list.length?'<div class="grid">'+list.map(paperTile).join('')+'</div>':empty(stu&&S.grade=='待分班'?'请联系管理员为你的邮箱分班':'此栏暂无考试')}
@@ -332,6 +376,7 @@ async function boot(){
   }
   demo=s.demo
   if(s.login)return login()
+  if(s.needsPassword)return setupPassword(s.user)
   if(native&&params.has('login')){location.href='examapp://workspace';return}
   S=s;role=S.role;syncClock(S)
   if(inPaper)return openPaper(+params.get('paper'),true)

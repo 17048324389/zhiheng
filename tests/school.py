@@ -44,7 +44,11 @@ def sign(who):
     c=session()
     assert c('code',email=email)=={}
     c('code',bad=True,email=email)
-    c('login',email=email,code=inbox[email],role='admin')
+    first=c('login',email=email,code=inbox[email],role='admin')
+    if first['needsPassword']:
+        assert c('state')['needsPassword']
+        c('wall',bad=True)
+        c('set-password',password='test-only-'+who)
     session()('login',bad=True,email=email,code=inbox[email])
     return c
 
@@ -155,6 +159,13 @@ def run():
             assert s('state')['role']=='student' and s('state')['grade']=='待分班'
             assert t('state')['role']=='teacher'
             assert all('setup' not in client('state') for client in (t,s))
+            for user,role in [('one','student'),('t','teacher')]:
+                address=user+identity.SUFFIX
+                login=session()
+                login('password-login',bad=True,email=address,password='wrong-pass')
+                assert not login('password-login',email=address,password='test-only-'+user)['needsPassword']
+                login('set-password',bad=True,password='replace-me')
+                assert login('state')['role']==role
             check_input(a,t)
             for who,grade in [('one','A'),('two','B')]:a('assign',id=who+identity.SUFFIX,grade=grade)
             check_exam(a,t,s,b)

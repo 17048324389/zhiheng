@@ -481,6 +481,10 @@ details[open]>summary.q-summary .q-meta-row>span::before{transform:rotate(90deg)
 .form{padding:40px;align-self:center;min-width:0}
 .form h1{font-size:26px}
 .form p{margin-top:6px}
+.sample-list{display:grid;gap:6px;margin:16px 0}
+.sample-list button{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:9px 12px;border:1px solid #d5e3fb;background:white;color:#405477}
+.sample-list span{font-size:13px;overflow-wrap:anywhere}
+.sample-list button[aria-pressed=true]{background:#edf4ff;color:#194cc5;border-color:#3566ef}
 #hint{margin-top:16px;min-height:42px;line-height:1.55}
 #hint.bad{color:var(--err);font-weight:500}
 .otp{align-items:stretch;margin:5px 0 18px;gap:8px;flex-wrap:wrap}
@@ -788,91 +792,6 @@ details[open]>summary.q-summary .q-meta-row>span::before{transform:rotate(90deg)
 #graph button:active{cursor:grabbing;z-index:2}
 .graphhint{font-size:12px;text-align:center;color:#c2d7fc;padding:6px 12px 16px}
 
-/* Shared: Xueheng Avatar */
-.stage{
-  text-align:center;
-  padding:20px;
-  background:radial-gradient(ellipse at 50% 46%,#3165ad,#101c42 84%);
-}
-#actor{height:206px;display:grid;place-items:center;position:relative}
-#actor video{max-width:100%;height:206px;border-radius:14px}
-.orbit{
-  position:absolute;
-  border-radius:50%;
-  width:232px;
-  height:74px;
-  border:1px solid #77dfff;
-  transform:rotate(-18deg);
-  box-shadow:0 0 15px #6edfff88,inset 0 0 15px #77dfff77;
-}
-.bot{
-  width:146px;
-  height:118px;
-  position:relative;
-  border-radius:49% 49% 43% 43%;
-  background:radial-gradient(ellipse at 40% 24%,#fff,#e4faff 52%,#85acfe 78%);
-  box-shadow:0 15px 46px #3bcbfc7a;
-  animation:hoverbot 3.5s ease-in-out infinite;
-  display:grid;
-  place-items:center;
-}
-.bot i{position:absolute;top:-19px;height:21px;width:4px;background:#cbebff}
-.bot i:before{
-  content:"";
-  position:absolute;
-  top:-7px;
-  left:-6px;
-  width:16px;
-  height:16px;
-  border-radius:50%;
-  background:#68ffdc;
-  box-shadow:0 0 19px #52ffcf;
-}
-.visor{
-  width:112px;
-  height:70px;
-  display:flex;
-  justify-content:space-evenly;
-  align-items:center;
-  background:linear-gradient(150deg,#06325c,#101a4a);
-  border-radius:38px;
-  position:relative;
-}
-.visor b{
-  height:25px;
-  width:12px;
-  border-radius:20px;
-  background:#7bfbe7;
-  box-shadow:0 0 15px #7bfbe7;
-  animation:blink 4s infinite;
-}
-.visor em{
-  width:17px;
-  height:8px;
-  border-radius:0 0 18px 18px;
-  border-bottom:3px solid #7bfbe7;
-  position:absolute;
-  bottom:12px;
-}
-.talk em{animation:blink .35s infinite;background:#7bfbe7}
-.actor-thinking .bot{animation:thinkpulse 1.1s ease-in-out infinite}
-.actor-thinking .orbit{border-color:#68ffdc;box-shadow:0 0 22px #52ffcfbb,inset 0 0 18px #52ffcf77}
-.actor-thinking .visor b{animation:blink .7s infinite}
-@keyframes hoverbot{50%{transform:translateY(-8px) rotate(2.5deg)}}
-@keyframes thinkpulse{0%,100%{transform:scale(1) translateY(0)}50%{transform:scale(1.04) translateY(-5px)}}
-@keyframes blink{0%,90%,100%{transform:scaleY(1)}95%{transform:scaleY(.06)}}
-.speech-bar{
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  gap:10px;
-  flex-wrap:wrap;
-  padding:8px 12px;
-  border-radius:12px;
-  background:#f4f7fd;
-  border:1px solid var(--line-soft);
-  font-size:13px;
-}
 .speech-status{
   display:inline-flex;
   align-items:center;
@@ -1318,4 +1237,89 @@ details[open]>summary.q-summary .q-meta-row>span::before{transform:rotate(90deg)
 
 @media(prefers-reduced-motion:reduce){
   *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+}
+
+.auth-tabs button{padding-inline:4px;font-size:14px}
+.password-dialog{width:min(420px,92vw);margin:auto;padding:26px;border:0;border-radius:24px;color:var(--ink);box-shadow:0 24px 80px #16285e30;overflow-wrap:anywhere}
+.password-dialog::backdrop{background:#14285057;backdrop-filter:blur(6px)}
+.password-dialog h1{font-size:24px;margin-bottom:0}
+.password-dialog label{margin:0}
+#setupError:empty{display:none}
+.recent-paper{display:flex;align-items:center;gap:12px;text-align:left;width:100%;margin:14px 0;padding:15px;background:#fff;color:#173565;border:1px solid #dfe9fb;border-radius:18px}
+.recent-paper span:nth-child(2){flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere}
+.recent-paper strong{display:block;font-size:15px}
+.recent-paper b{color:#2156dc;font-size:18px}
+
+/* 辅导对话：宽屏左右并列，手机上方保留可交互肖像，消息区单独滚动。 */
+.tutor-layout{display:grid;grid-template-columns: minmax(250px, .86fr) minmax(360px,1.4fr);gap:18px;align-items:start}
+.mentor,.dialogue{background:white;border:1px solid #dbe5f5;box-shadow:0 10px 32px #2039630a;border-radius:24px;min-width:0;overflow:hidden}
+.portrait{position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse at 70% 65%,#eafffa 0%,#c8f5f7 39%,#a6ceff 85%);height:clamp(280px,40vh,380px)}
+.portrait:before,.portrait:after{content:'';position:absolute;z-index:-1;inset:12% 4% -22%;border-radius:50%;border:1px solid #ffffffb5;transform:rotate(26deg)}
+.portrait:after{inset:24% -16% -16%;transform:rotate(-32deg)}
+.mentor-name{position:absolute;left:20px;top:20px;z-index:1;pointer-events:none}
+.mentor-name h1{font-size:23px;color:#133970;margin-bottom:6px}
+.mentor-name small{color:#174270;font-size:12px}
+.mentor-name small:before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:#008c81;margin:0 6px 1px 0}
+#actor{display:grid;place-items:center;position:absolute;inset:0 -8% 0 8%;color:#1e4d84;font-size:13px}
+#actor canvas,#actor video{display:block;width:100%;height:100%;min-width:0;min-height:0;position:absolute;inset:0;object-fit:contain}
+#actor canvas{touch-action:pan-y;cursor:grab}
+#actor canvas:active{cursor:grabbing}
+#actor:has(video){inset:0;background:#0b1e38;z-index:2}
+.drag-hint{position:absolute;bottom:12px;left:14px;color:#173c71;background:#ffffffdb;border-radius:18px;padding:5px 11px;font-size:11px;pointer-events:none}
+.mentor-controls{padding:16px 20px 12px}
+.mentor-controls select{font-weight:600;margin-bottom:2px}
+.mentor-controls .link,.speech-tools .link{padding-inline:0;font-size:13px}
+.dialogue{display:flex;flex-direction:column;height:clamp(490px,calc(100dvh - 240px),780px)}
+.chat-heading{padding:10px 18px;border-bottom:1px solid var(--line-soft)}
+.chat-heading button{font-size:13px}
+.fold-portrait{display:none}
+.welcome-chat{margin-top:26px}
+.welcome-chat b{font-size:21px;color:#183361}
+.welcome-chat p{font-size:14px;color:#506281;margin:8px 0 14px}
+.focus-question{font-size:15px;line-height:1.75;background:#eff6ff;border-radius:0 14px 14px 0;border-left:3px solid #3974e5;padding:14px 18px}
+#conversation{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:18px;overflow-wrap:anywhere;scrollbar-width:thin}
+.chat-info{font-size:12px;line-height:1.65;display:block;margin-bottom:18px}
+.bubble{width:fit-content;max-width:92%;padding:12px 15px;font-size:15px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere}
+.student-msg{background:#2358df;color:white;border-radius:18px 18px 4px 18px;margin:12px 0 10px auto}
+.tutor-msg{color:#192e50;background:#f1f5fb;border-radius:4px 18px 18px 18px;margin:8px 0 16px}
+.composer{padding:12px 16px 8px;border-top:1px solid var(--line-soft)}
+#askChips{gap:6px;margin-bottom:8px}
+#askChips button{font-size:13px;padding:6px 10px;min-height:34px;color:#294983;background:#f5f8ff;border-color:#e4ebfa}
+.input-line{border:1px solid #ccd9eb;gap:6px;border-radius:18px;padding:6px}
+.input-line:focus-within{box-shadow:0 0 0 3px #2557e814;border-color:#6798ee}
+#prompt{min-height:44px;max-height:90px;padding:10px 8px;resize:vertical;line-height:1.4;border:0;box-shadow:none;outline:none;background:transparent}
+#askBtn{white-space:nowrap;border-radius:13px;min-height:44px}
+.speech-tools{justify-content:space-between}
+.speech-tools label{display:flex;align-items:center;gap:6px}
+.speech-tools input{width:16px;min-height:16px;height:16px;margin:0;accent-color:#2254dc}
+#speechStatus:empty{display:none}
+@media(max-width:740px){
+ .tutor-layout{display:flex;flex-direction:column;align-items:stretch;gap:10px}
+ .mentor,.dialogue{border-radius:18px}
+ .portrait{height:clamp(146px,22dvh,200px)}
+ .mentor-name{top:18px;left:16px}
+ #actor{inset:0 0 0 28%}
+ .mentor-controls{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 12px}
+ .mentor-controls label{min-width:0;font-size:0;flex:1}
+ .mentor-controls select{margin:0;font-size:14px;padding:6px;border:0}
+ .mentor-controls .row{gap:8px;flex-shrink:0}
+ .dialogue{height:max(390px,calc(100dvh - clamp(146px,22dvh,200px) - 255px - env(safe-area-inset-bottom) - env(safe-area-inset-top)))}
+ .chat-heading{padding:2px 12px}
+ .fold-portrait{display:inline-flex}
+ .folded .portrait{display:none}
+ .folded .dialogue{height:max(370px,calc(100dvh - 235px - env(safe-area-inset-bottom) - env(safe-area-inset-top)))}
+ .welcome-chat{margin-top:8px}
+ .welcome-chat b{font-size:16px}
+ .welcome-chat p,.focus-question{font-size:13px;margin:6px 0;padding-block:4px}
+ #conversation{padding:10px 12px}
+ .composer{padding:8px 10px 2px}
+ .drag-hint{left:10px;bottom:10px;font-size:10px;padding:4px 7px}
+ #askChips button{padding:4px 8px;font-size:12px}
+ .bubble{font-size:14px;padding:9px 12px}
+}
+@media(max-height:500px) and (min-width:620px){
+ .tutor-layout{display:grid;grid-template-columns:36% 1fr}
+ .portrait{height:180px}
+ .dialogue{height:370px}
+ .mentor-controls{display:block}
 }

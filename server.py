@@ -52,6 +52,7 @@ def init():
     with closing(sqlite3.connect(DB)) as db, db:
         db.executescript("""
         CREATE TABLE IF NOT EXISTS people(email TEXT PRIMARY KEY,role TEXT,name TEXT,grade TEXT,enabled INTEGER DEFAULT 1);
+        CREATE TABLE IF NOT EXISTS credentials(email TEXT PRIMARY KEY, password_hash TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS papers(id INTEGER PRIMARY KEY,title TEXT,qs TEXT,owner TEXT,grade TEXT,start INTEGER,active INTEGER DEFAULT 1);
         CREATE TABLE IF NOT EXISTS results(paper INTEGER,user TEXT,answers TEXT,score INTEGER,stamp TEXT DEFAULT(datetime('now','localtime')),PRIMARY KEY(paper,user));
         CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY,author TEXT,message TEXT,stamp TEXT DEFAULT(datetime('now','localtime')),reply TEXT,replytime TEXT);
@@ -202,9 +203,10 @@ class Handler(BaseHTTPRequestHandler):
             writer.writerow([q['tag'],q['title'],*q['options'],'ABCD'[q['answer']],q['why']])
             return self.reply(out.getvalue().encode('utf-8-sig'),'text/csv')
         if p=='/mode':return self.reply(dict(demo=DEMO))
-        if p in ('/','/app.js','/studio.js','/study.js','/motion.js','/style.css'):
+        if p in ('/','/app.js','/studio.js','/study.js','/motion.js','/style.css',
+                 '/avatar.js','/mentor.html','/vendor/three.module.min.js'):
             file=ROOT/'web'/('index.html' if p=='/' else p[1:])
-            self.reply(file.read_bytes(),{'/':'text/html','/style.css':'text/css'}.get(p,'text/javascript'))
+            self.reply(file.read_bytes(),{'/':'text/html','/mentor.html':'text/html','/style.css':'text/css'}.get(p,'text/javascript'))
         else:self.reply({},code=404)
 
     def do_POST(self):
@@ -234,22 +236,28 @@ class Handler(BaseHTTPRequestHandler):
             sessions.pop(sid,None)
             self.cookie='expired'
             return {}
-        if op in ('code','login','admin-login'):
+        if op in ('code','login','admin-login','password-login'):
             if op=='admin-login':
                 identity.verify_admin(d.get('username'),d.get('password'))
                 email,role,name=identity.ADMIN_ID,'admin','管理员'
             else:
                 email=identity.normalize(d.get('email'))
                 if op=='code':return identity.send_code(email)
-                identity.verify(email,d.get('code'))
+                if op=='password-login':
+                    require(not DEMO)
+                    cred=sql('SELECT password_hash FROM credentials WHERE email=?',(email,)).fetchone()
+                    identity.check_password(email,cred[0] if cred else None,d.get('password'))
+                else:
+                    identity.verify(email,d.get('code'))
                 role=identity.role_of(email)
                 name=str(d.get('name','')).strip()[:20] or email.split('@')[0][:20]
             sql('INSERT OR IGNORE INTO people(email,role,name,grade) VALUES(?,?,?,?)',(email,role,name,'待分班' if role=='student' else ''))
             require(sql('SELECT enabled FROM people WHERE email=?',(email,)).fetchone()[0],'账号已停用')
             sessions.pop(sid,None)
             self.cookie=secrets.token_urlsafe(32)
-            sessions[self.cookie]=email,time.time()+28800
-            return dict(user=email)
+            needs=not DEMO and role!='admin' and not sql('SELECT 1 FROM credentials WHERE email=?',(email,)).fetchone()
+            sessions[self.cookie]=email,time.time()+(600 if needs else 28800)
+            return dict(user=email,needsPassword=needs)
         u,expiry=sessions.get(sid,('',0))
         if not u:return dict(login=True,demo=DEMO)
         # 先取得事务，再读取班级、权限与时钟；与关卷、分班、交卷串行化。
@@ -260,6 +268,20 @@ class Handler(BaseHTTPRequestHandler):
         stamp=time.time()
         if expiry<stamp or not me:return dict(login=True,demo=DEMO)
         role=me['role']
+        # 验证邮箱后只允许首次设密。凭据独立存放，不进入管理员的用户列表。
+        if not DEMO and role!='admin' and not sql('SELECT 1 FROM credentials WHERE email=?',(u,)).fetchone():
+            if op=='state':return dict(user=u,demo=False,needsPassword=True)
+            require(op=='set-password','请先设置登录密码')
+            password=d.get('password')
+            require(isinstance(password,str) and 8<=len(password)<=128 and password.strip(),'密码应为 8 至 128 位，不能全为空格')
+            record=identity.hash_password(password)
+            require(sql('INSERT OR IGNORE INTO credentials VALUES(?,?)',(u,record)).rowcount,'已设置密码，请重新登录')
+            for key,(who,_) in list(sessions.items()):
+                if who==u:sessions.pop(key,None)
+            self.cookie=secrets.token_urlsafe(32)
+            sessions[self.cookie]=u,time.time()+28800
+            return dict(user=u)
+        require(op!='set-password','密码已设置')
         student,teacher,admin=role=='student',role=='teacher',role=='admin'
         now=int(stamp)
         if timed:
@@ -318,7 +340,7 @@ class Handler(BaseHTTPRequestHandler):
             require(student)
             groups=learning.mistakes(sql,u)
             tag=d.get('tag','')
-            if op=='tutor':return learning.tutor(text_field(d,'message',500),groups,tag)
+            if op=='tutor':return learning.tutor(text_field(d,'message',500),groups,tag,d.get('history',[]))
             if op=='practice':
                 return dict(qs=learning.practice(groups,tag,bool(d.get('ai')),history(sql,u)))
             if op=='record':

@@ -22,8 +22,6 @@ const VIDEO_STATUS={
  cancelled:['已取消，可重新生成','badge-warn'],
  canceled:['已取消，可重新生成','badge-warn']
 }
-const botMarkup=`<div class="orbit"></div><div class="bot"><i></i><div class="visor"><b></b><b></b><em></em></div></div>`
-
 function readStore(k){try{return localStorage.getItem(k)}catch{return null}}
 function writeStore(k,v){try{localStorage.setItem(k,v)}catch{}}
 function removeStore(k){try{localStorage.removeItem(k)}catch{}}
@@ -986,23 +984,90 @@ function setSpeechUI(activeTalk,msg=''){
  if(speakBtn)speakBtn.textContent=activeTalk?'停止朗读':'朗读 / 停止'
  if(st)st.textContent=msg
 }
+// 本标签页按账号和知识点隔离；退出清除会话。外部接口只携带最近六轮。
+let chatTurns=[],chatKey='',chatEpoch=0,releaseAvatar=null,autoRead=false
+function closeTutor(){
+ chatEpoch++;askPending=false;lastAsked=''
+ if(releaseAvatar){releaseAvatar();releaseAvatar=null}
+ stopSpeech()
+}
+function clearTutorSession(){
+ closeTutor()
+ chatTurns=[];chatKey='';autoRead=false
+ try{for(const k of Object.keys(sessionStorage))if(k.startsWith('zh-tutor:'))sessionStorage.removeItem(k)}catch{}
+}
+function resetTutor(){
+ if(!confirm('清空当前知识点的聊天记录并重新开始？'))return
+ try{sessionStorage.removeItem(chatKey)}catch{}
+ assistantPage()
+}
+async function showTutor(host){
+ if(!host?.isConnected)return
+ try{
+  const {mount}=await import('/avatar.js')
+  if(!host.isConnected||host.querySelector('video'))return
+  releaseAvatar=mount(host)
+ }catch{
+  host.dataset.ready='unavailable'
+  host.textContent='当前设备无法使用 3D，可继续文字对话。'
+ }
+}
+function tutorHistory(){
+ const log=$('turns')
+ if(!log)return
+ log.innerHTML=chatTurns.map(([q,a])=>`<div class="bubble student-msg">${esc(q)}</div><div class="bubble tutor-msg">${esc(a)}</div>`).join('')
+}
+function scrollChat(){
+ const area=$('conversation')
+ if(area)area.scrollTop=area.scrollHeight
+}
+function togglePortrait(el){
+ const folded=el.closest('.tutor-layout').classList.toggle('folded')
+ el.textContent=folded?'展开形象':'收起形象'
+ el.setAttribute('aria-expanded',String(!folded))
+ scrollChat()
+}
 function assistantPage(){
  clearExamTimers()
- stopSpeech()
+ closeTutor()
  if(studyError)return frame(`<div class="narrow stack"><h1>学衡</h1>${statusCard('error','学习上下文加载失败',studyError,btn('重试','retryLoadStudy(2)','primary'))}</div>`,2)
  const tag=groups[focusTopic]?.tag||''
- frame(`<div class="narrow stack"><section class="stage">
-  <div class="between"><h1>学衡</h1><span class="pill">${S.models.avatar?'数字人接口':S.models.chat?'AI 辅导':'本地演示'}</span></div>
-  <div id="actor">${botMarkup}</div>
-  <p>${tag?'一起复习「'+esc(tag)+'」':'你好，我是你的学习助手'}</p></section>
-  ${groups.length?`<label>当前知识点<select onchange="focusTopic=+this.value;assistantPage()">${groups.map((g,i)=>`<option value="${i}" ${i==focusTopic?'selected':''}>${esc(g.tag)}</option>`).join('')}</select></label>`:''}
-  <div class="card stack">
-   <div id="response" class="pre">${S.models.avatar||S.models.chat?'输入问题，会发送问题和当前知识点资料给已配置的服务。':'本地模式支持错因回顾、复习计划和练习提示。接入模型后可自由提问。'}</div>
-   <div id="askChips" class="row wrap">${['讲讲错因','复习计划','给我练习'].map((v,i)=>btn(v,'ask(this,'+i+')','chip')).join('')}</div>
-   <div class="row"><input id="prompt" maxlength="500" placeholder="向学衡提问…" onkeydown="if(event.key==='Enter'&&!event.isComposing)ask($('askBtn'))"><button id="askBtn" onclick="ask(this)" class="primary">发送</button></div>
-   <div class="speech-bar"><button id="speakBtn" type="button" class="link" onclick="speak()">朗读 / 停止</button><span id="speechStatus" class="speech-status" aria-live="polite"></span></div>
-   <div class="row wrap">${tag?btn('重做错题','retry('+focusTopic+')','link')+btn('看讲义','detail('+focusTopic+')','link'):btn('去考试大厅','go(0)','link')}</div>
-  </div></div>`,2)
+ chatKey='zh-tutor:'+JSON.stringify([S.demo,S.user,tag])
+ try{
+  const data=JSON.parse(sessionStorage.getItem(chatKey)||'[]')
+  chatTurns=data.filter(p=>Array.isArray(p)&&p.length===2&&p.every(v=>typeof v==='string')).slice(-24)
+ }catch{chatTurns=[]}
+ const mode=S.models.avatar?'数字人接口':S.models.chat?'AI 辅导':'本地复习'
+ const welcome=S.models.avatar||S.models.chat?'可以直接问我，也可以接着追问。问题、当前知识点资料和最近六轮对话会发给已配置的文本服务。':'本地复习支持错因回顾、复习计划和练习提示。自由对话需配置文本模型。'
+ frame(`<div class="tutor-layout">
+  <section class="mentor">
+   <div class="portrait">
+    <div class="mentor-name"><h1>学衡</h1><small>${mode}</small></div>
+    <div id="actor"><span class="spinner"></span></div>
+    <small class="drag-hint">轻点打招呼 · 拖动转头</small>
+   </div>
+   <div class="mentor-controls">
+    ${groups.length?`<label>当前知识点<select id="topicPick" onchange="focusTopic=+this.value;assistantPage()">${groups.map((g,i)=>`<option value="${i}" ${i==focusTopic?'selected':''}>${esc(g.tag)}</option>`).join('')}</select></label>`:'<strong>学习助手</strong>'}
+    <div class="row wrap">${tag?btn('重做错题','retry('+focusTopic+')','link')+btn('看讲义','detail('+focusTopic+')','link'):btn('去考试大厅','go(0)','link')}</div>
+   </div>
+  </section>
+  <section class="dialogue">
+   <div class="between chat-heading"><strong>辅导对话</strong><div><button class="link fold-portrait" aria-expanded="true" onclick="togglePortrait(this)">收起形象</button><button class="link" onclick="resetTutor()">＋ 新对话</button></div></div>
+   <div id="conversation" role="log" aria-label="辅导对话">
+    <small class="chat-info">${welcome}</small>
+    ${chatTurns.length?'':`<div id="welcomeChat" class="welcome-chat"><b>${tag?'一起复习「'+esc(tag)+'」':'今天想学什么？'}</b><p>${tag?'从这道题开始，先说说你的思路。':'可以问一个概念，也可以让我一步一步讲解。'}</p>${tag?`<div class="focus-question">${esc(groups[focusTopic].items[0].q.title)}</div>`:''}</div>`}
+    <div id="turns"></div>
+    <div id="questionNow" class="bubble student-msg" hidden></div>
+    <div id="response" aria-live="polite"></div>
+   </div>
+   <div class="composer">
+    <div id="askChips" class="row wrap">${['讲讲错因','复习计划','给我练习'].map((v,i)=>btn(v,'ask(this,'+i+')','chip')).join('')}</div>
+    <div class="row input-line"><textarea rows="1" aria-label="向学衡提问" id="prompt" maxlength="500" placeholder="问学衡，或继续追问…" onkeydown="if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();ask($('askBtn'))}"></textarea><button id="askBtn" onclick="ask(this)" class="primary">发送</button></div>
+    <div class="row speech-tools"><button id="speakBtn" type="button" class="link" onclick="speak()">朗读 / 停止</button><label><input type="checkbox" ${autoRead?'checked':''} onchange="autoRead=this.checked">自动朗读</label></div>
+    <span id="speechStatus" class="speech-status" role="status"></span>
+   </div>
+  </section></div>`,2)
+ tutorHistory();scrollChat();showTutor($('actor'))
 }
 function retryLastAsk(){
  if(lastAsked)ask($('askBtn'),undefined,lastAsked)
@@ -1011,41 +1076,50 @@ async function ask(el,i,overrideMsg){
  if(askPending)return
  const message=overrideMsg!==undefined?overrideMsg:(i===undefined?($('prompt')?.value.trim()||''):['请讲讲错因','制定复习计划','给我练习'][i])
  if(!message)return toast('请输入问题')
- const box=$('response'),actor=$('actor')
+ const box=$('response'),actor=$('actor'),epoch=chatEpoch
  if(!box)return
  stopSpeech();setSpeechUI(false,'')
  askPending=true;lastAsked=message
- if(actor)actor.classList.add('actor-thinking')
+ actor.classList.add('actor-thinking')
  setAskDisabled(true)
+ $('welcomeChat')?.remove()
+ tutorHistory()
+ $('questionNow').textContent=message;$('questionNow').hidden=false
  box.className=''
  box.innerHTML=statusCard('loading','学衡正在思考…','正在结合当前知识点整理回答。')
+ scrollChat()
+ let read=false
  try{
-  const r=await api('tutor',{tag:groups[focusTopic]?.tag||'',message})
-  if(!box.isConnected)return
-  box.className='pre';box.textContent=r.text||''
-  if(i===undefined&&overrideMsg===undefined&&$('prompt'))$('prompt').value=''
-  if(r.video&&actor){
-   if(isSafeHttps(r.video)){
-    const video=document.createElement('video')
-    video.playsInline=true;video.src=r.video;video.controls=true
-    video.onerror=()=>{
-     if(!actor.isConnected)return
-     actor.innerHTML=botMarkup
-     setSpeechUI(false,'讲解视频加载失败，已切换回动画形象。')
-    }
-    actor.replaceChildren(video)
-   }else{
-    setSpeechUI(false,'视频地址非 HTTPS，已保留文字回复。')
+  const history=chatTurns.slice(-6).map(([q,a])=>[q,a.slice(0,2000)])
+  const r=await api('tutor',{tag:groups[focusTopic]?.tag||'',message,history})
+  if(!box.isConnected||epoch!==chatEpoch)return
+  if(!r.text?.trim())throw Error('暂未收到回答，请重试')
+  box.className='bubble tutor-msg';box.textContent=r.text
+  chatTurns.push([message,r.text]);chatTurns=chatTurns.slice(-24)
+  try{sessionStorage.setItem(chatKey,JSON.stringify(chatTurns))}catch{}
+  if(i===undefined&&$('prompt').value.trim()===message)$('prompt').value=''
+  read=autoRead&&!r.video
+  if(r.video&&isSafeHttps(r.video)){
+   const video=document.createElement('video')
+   video.playsInline=true;video.src=r.video;video.controls=true
+   video.onerror=()=>{
+    if(!video.isConnected)return
+    actor.replaceChildren()
+    showTutor(actor)
+    setSpeechUI(false,'讲解视频加载失败，已恢复三维助教。')
    }
+   if(releaseAvatar){releaseAvatar();releaseAvatar=null}
+   actor.replaceChildren(video)
   }
  }catch(e){
-  if(!box.isConnected)return
-  box.className=''
+  if(!box.isConnected||epoch!==chatEpoch)return
   box.innerHTML=statusCard('error','提问失败',e.message||'服务暂时不可用，请重试。',btn('重试','retryLastAsk()','primary'))
  }finally{
-  askPending=false
-  if(actor)actor.classList.remove('actor-thinking')
-  setAskDisabled(false)
+  if(epoch===chatEpoch&&box.isConnected){
+   askPending=false;actor.classList.remove('actor-thinking')
+   setAskDisabled(false);scrollChat()
+   if(read)speak()
+  }
  }
 }
 function speak(){
@@ -1058,14 +1132,15 @@ function speak(){
   stopSpeech()
   return setSpeechUI(false,'已停止朗读')
  }
- const text=($('response')?.textContent||'').trim()
+ const text=(chatTurns.at(-1)?.[1]||'').trim()
  if(!text)return toast('暂无可朗读内容')
  try{
   const line=new SpeechSynthesisUtterance(text)
+  const epoch=chatEpoch
   line.lang='zh-CN'
-  line.onstart=()=>setSpeechUI(true,'正在朗读…')
-  line.onend=()=>setSpeechUI(false,'')
-  line.onerror=()=>setSpeechUI(false,'语音朗读不可用，文字内容不受影响。')
+  line.onstart=()=>epoch===chatEpoch&&setSpeechUI(true,'正在朗读…')
+  line.onend=()=>epoch===chatEpoch&&setSpeechUI(false,'')
+  line.onerror=()=>epoch===chatEpoch&&setSpeechUI(false,'语音朗读不可用，文字内容不受影响。')
   speechSynthesis.speak(line)
  }catch{
   setSpeechUI(false,'语音朗读不可用，文字内容不受影响。')

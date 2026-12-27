@@ -16,7 +16,7 @@ function editor(){
   const startPreview=startAt&&new Date(startAt).getTime()?when(Math.floor(new Date(startAt).getTime()/1000)):'立即开考'
   const durTrim=String(durationMinutes??'').trim()
   const durPreview=durTrim?durTrim+' 分钟':'不限时'
-  frame(`<div class="narrow stack"><h1>创建试卷</h1>${noClassWarning}<div class="card"><label>试卷名称<input maxlength="60" id="title" value="${esc(paperTitle)}" placeholder="例如：移动开发期末模拟" oninput="paperTitle=this.value"></label>
+  frame(`<div class="narrow stack"><h1>创建试卷</h1>${noClassWarning}<div class="card"><label>试卷名称<input maxlength="60" id="title" value="${esc(paperTitle)}" placeholder="例如：移动开发期末测验" oninput="paperTitle=this.value"></label>
   <div class="row"><label class="grow">发布班级<select id="grade" ${hasClasses?'':'disabled'} onchange="grade=this.value">${classOptions(grade)}</select></label></div>
   <label>开考时间 · 留空立即开考<input type="datetime-local" id="start" value="${esc(startAt)}" oninput="startAt=this.value"></label>
   <label>作答时长（分钟）· 留空表示不限时<input type="number" id="duration" min="1" max="10080" step="1" inputmode="numeric" value="${esc(durationMinutes)}" placeholder="留空表示不限时" oninput="durationMinutes=this.value;const d=$('durationPreview');if(d)d.textContent=this.value.trim()?this.value.trim()+' 分钟':'不限时'"></label></div>
@@ -173,7 +173,7 @@ async function analysis(id){
   <div class="dash"><div class="ring"><div>${n?num(rate,'%'):'—'}<small>通过率</small></div></div>
   <div class="dash-meta"><small>交卷人数 / 应考</small><h1>${num(n)} / ${rows.length}</h1>
   <div class="dash-kpis"><div><small>平均分</small><b>${n?num(avg)+' 分':'—'}</b></div><div><small>通过人数</small><b>${num(passed)} 人</b></div><div><small>未交卷</small><b>${num(m)} 人</b></div></div></div></div>
-  <small>平均分与通过率仅按已交卷人数统计（60 分及格），未交卷不计为 0 分。${S.demo?'含模拟班级数据。':''}</small>
+  <small>平均分与通过率仅按已交卷人数统计（60 分及格），未交卷不计为 0 分。${S.demo?'含预置班级数据。':''}</small>
   <div class="card"><div class="between wrap"><h3>分数分布</h3><span class="badge-info">已交卷 ${n} · 未交卷 ${m}</span></div>
   <div class="bars">${bands.map(([lo,hi],i)=>{
     const amount=sent.filter(r=>r.score>=lo&&r.score<=hi).length

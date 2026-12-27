@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory() as td, sync_playwright() as pw:
             p.screenshot(path='preview/'+s+'.png',full_page=s=='login')
         def login(s):
             click(s)
+            assert p.locator('#email').input_value()==p.locator('.sample-list [aria-pressed=true] span').inner_text()
             click('获取验证码')
             p.wait_for_function("document.getElementById('otp').value.length==6")
             p.locator('#signin').click()
@@ -28,6 +29,8 @@ with tempfile.TemporaryDirectory() as td, sync_playwright() as pw:
             click('我的')
             click('退出登录')
         p.wait_for_selector('.form')
+        assert p.locator('.sample-list span').all_text_contents()==[r+'@dlmu.edu.cn' for r in ('student','teacher','admin')]
+        assert not p.locator('#email').is_visible()
         shot('login')
         p.set_viewport_size(dict(width=390,height=844))
         shot('mobile')

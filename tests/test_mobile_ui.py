@@ -867,6 +867,12 @@ def main():
                 f"重试未携带相同问题: {tutor_calls}"
             )
             assert_no_xss(page, "tutor-xss")
+            page.locator("#prompt").fill("再举个例子")
+            page.locator("#askBtn").click()
+            page.wait_for_selector("#response.tutor-msg")
+            assert tutor_calls[-1]["history"] == [[tutor_calls[0]["message"], f"学衡解答正文 {XSS_PAYLOAD}"]]
+            assert page.locator(".student-msg:visible").count() == 2
+            assert_no_xss(page, "tutor-history")
 
             # 移除 speechSynthesis，验证点击朗读降级且文本完整保留
             page.evaluate("delete window.speechSynthesis")

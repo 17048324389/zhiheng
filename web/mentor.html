@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>学衡 · 互动预览</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:#eef4fc;color:#162d55;font:16px/1.6 system-ui,sans-serif}
+main{margin:14px;width:min(540px,calc(100% - 28px));background:white;box-shadow:0 24px 60px #0a36761c;border:1px solid white;border-radius:28px;overflow:hidden}
+section{position:relative;overflow:hidden;background:radial-gradient(ellipse at 70% 65%,#eafffa,#c8f5f7 39%,#a6ceff 85%)}
+section:before{content:'';position:absolute;inset:12% 4% -22%;border-radius:50%;border:1px solid #ffffffbe;transform:rotate(26deg)}
+#actor{position:relative;width:100%;height:min(56vh,460px);display:grid;place-items:center}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:pan-y;cursor:grab}
+footer{padding:18px 22px 24px}
+h1{margin:0;font-size:23px}
+small{font-weight:500;font-size:13px;color:#3271a4}
+p{margin:6px 0 18px;font-size:14px;color:#51688b}
+nav{display:flex;gap:8px}
+button{border:1px solid #d9e6fe;background:#f2f7ff;color:#2444ad;border-radius:14px;font:600 14px system-ui;min-height:46px;flex:1;cursor:pointer}
+button[aria-pressed=true]{color:white;background:#2659df}
+</style>
+</head>
+<body>
+<main>
+<section><div id="actor"></div></section>
+<footer><h1>学衡　<small>知衡 · 学习助手</small></h1>
+<p id="tip" role="status">拖动转头，轻点打招呼。选择下方动作，观察表情变化。</p>
+<nav><button aria-pressed="true">待机</button><button>思考</button><button>说话</button><button>朗读</button></nav>
+</footer></main>
+<script type="module">
+import {mount} from './avatar.js'
+const actor=document.querySelector('#actor'),tip=document.querySelector('#tip'),buttons=[...document.querySelectorAll('button')]
+const info=tip.textContent
+let seq=0
+function mode(i){
+ const current=++seq
+ window.speechSynthesis?.cancel()
+ buttons.forEach((el,j)=>el.setAttribute('aria-pressed',String(i===j)))
+ actor.className=['','actor-thinking','talk',''][i]
+ tip.textContent=i===2?'正在展示无声口型。点击朗读，使用设备的中文语音。':info
+ if(i!==3)return
+ if(!window.speechSynthesis){mode(2);return}
+ const line=new SpeechSynthesisUtterance('你好，我是学衡。今天想复习什么？我们可以从一道错题开始。')
+ line.lang='zh-CN'
+ line.onstart=()=>{if(seq===current)actor.className='talk'}
+ line.onend=()=>{if(seq===current)mode(0)}
+ line.onerror=()=>{if(seq===current){mode(2);tip.textContent='语音不可用，已切换至无声口型。'}}
+ speechSynthesis.speak(line)
+}
+try{
+ const release=mount(actor)
+ buttons.forEach((btn,i)=>btn.onclick=()=>mode(i))
+ window.addEventListener('pagehide',e=>{mode(0);if(!e.persisted)release()})
+}catch{tip.textContent='请使用支持 WebGL 的浏览器并开启硬件加速。'}
+</script>
+</body></html>

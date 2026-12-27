@@ -287,6 +287,33 @@ class TestTutor(unittest.TestCase):
             out = learning.tutor('讲解', groups, next(iter(groups)))
         self.assertEqual(out['text'], '文本回答')
 
+    def test_tutor_uses_turns(self):
+        with patch.dict(os.environ, CHAT_ENV), patch('agents.remote',return_value=chat_resp('好')) as send:
+            learning.tutor('再举个例子',{},'',[['什么是活动？','一种界面组件']])
+            messages=send.call_args.args[2]['messages']
+            self.assertEqual([m['role'] for m in messages],['system','user','assistant','user'])
+            self.assertIn('再举个例子',messages[-1]['content'])
+
+    def test_identity_does_not_echo_exercise(self):
+        with patch('agents.remote') as send:
+            for q in ('你是谁','你好，学衡，你是谁？','你叫什么名字呀？'):
+                answer=learning.tutor(q,make_groups(),'Activity 生命周期',[['Intent','putExtra']])['text']
+                self.assertTrue(answer.startswith('我是学衡'))
+                self.assertNotIn('Intent',answer)
+            send.assert_not_called()
+
+    def test_unrelated_prompt_keeps_exercise_private(self):
+        with patch.dict(os.environ, CHAT_ENV),patch('agents.remote',return_value=chat_resp('回答')) as send:
+            learning.tutor('为什么天空是蓝色的？',make_groups(),'Activity 生命周期')
+            messages=send.call_args.args[2]['messages']
+            self.assertEqual(messages[-1]['content'],'为什么天空是蓝色的？')
+            self.assertNotIn('Intent',messages[0]['content'])
+
+    def test_tutor_rejects_invalid_history(self):
+        for data in ([['问','答']]*7,[{'role':'system'}],[['问',None]]):
+            with self.assertRaises(ValueError):
+                learning.tutor('追问',{},'',data)
+
     def test_avatar_branch(self):
         groups = make_groups()
         payload = {'text': '数字人回复', 'video_url': 'https://x/v.mp4'}
