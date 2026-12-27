@@ -47,14 +47,17 @@ Python 3.13.3；`python -B tests/school.py` 校园回归通过，`python -B test
 
 # 第一轮存档 | 校园版账号、班级与考试后台
 
+> **仅供历史追溯。** 当前联调请以上方第二轮的「客户端约定」和「12 月 27 日联调变更」为准。`/draft` 和 `/submit` 均须携带已确认的 `revision`。
+
 基线 `74824a6`，分支 `feat/xu-learning`。仅依赖 Python 标准库。没有修改数据库结构、已发布试卷、前端、模型或 Android 工程。
 
 ## 接口与兼容
 
 - 校园版管理员 `POST /state` 新增可选字段 `"setup":{"mailConfigured":true,"teacherCount":2,"classCount":2}`。前端缺字段时隐藏该栏。师生及演示版不提供该字段，原有 `models` 不变。发件邮箱与授权码非空只表示已填写，不代表认证或收信成功。人数为去重的教师配置数，不是已登录人数。
 - 校园版缺少班级配置时不提供虚构班级，分班、发卷会提示先配置。保留已有班名，勿将“待分班”用作班名。CSV 导入错误会指出行号或模板要求。验证码有效 300 秒，验证成功后仍需距发送满 60 秒才能再发。
-- `POST /publish` 使用 `grade` 和 `start`，立即开考传 `0`。`/state.now` 与 `papers[].start` 均为 Unix 秒，前端据此计算开考前剩余时间，到点刷新；实际开放由服务端判断。没有新增截止时间或自动收卷。
-- `/paper` 交卷前学生只见题干和选项，`/submit` 服务端计分。`/analysis` 的 `rows[].score` 为 `null` 表示待交，`rows[].answers` 为已提交选项，`counts` 为每题答对人数，`qs` 为试题。`/study` 仍返回当前学生的 `groups` 和 `history`，`/record` 仅更新练习。下一棒沿用原接口即可。
+- 第一轮 `POST /publish` 使用 `grade` 和 `start`，仅支持立即开考（`start=0`）和预约开考。`/state.now` 与 `papers[].start` 均为 Unix 秒，前端据此计算开考前剩余时间，实际开放由服务端判断。
+- 第二轮新增可选的 `durationMinutes`。限时卷由服务端计算截止时间 `endAt`，到期后首次访问 `/state` 等相关接口时，服务端按截止前已保存的草稿自动结算。不限时卷的 `endAt` 为 `null`，不触发到期结算。
+- `/paper` 交卷前学生只见题干和选项，`/submit` 服务端计分。`/analysis` 的 `rows[].score` 为 `null` 表示未交，`rows[].answers` 为已提交选项，`counts` 为每题答对人数，`qs` 为试题。`/study` 仍返回当前学生的 `groups` 和 `history`，`/record` 仅更新练习。
 
 ## 离线复现
 
