@@ -2,7 +2,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from contextlib import closing
 from http.cookies import SimpleCookie
-import sqlite3, json, os, secrets, time, webbrowser, sys, io, csv
+import re, sqlite3, json, os, secrets, time, webbrowser, sys, io, csv
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 ROOT=Path(__file__).resolve().parent
@@ -56,6 +57,9 @@ def init():
         CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY,author TEXT,message TEXT,stamp TEXT DEFAULT(datetime('now','localtime')),reply TEXT,replytime TEXT);
         CREATE TABLE IF NOT EXISTS practice(user TEXT,tag TEXT,attempts INTEGER,correct INTEGER,PRIMARY KEY(user,tag));
         CREATE TABLE IF NOT EXISTS resources(user TEXT,tag TEXT,lesson TEXT,task TEXT,PRIMARY KEY(user,tag));
+        CREATE TABLE IF NOT EXISTS video_creations(
+            user TEXT NOT NULL,tag TEXT NOT NULL,attempt TEXT NOT NULL,started INTEGER NOT NULL,
+            state TEXT NOT NULL,PRIMARY KEY(user,tag));
         """)
         exam.migrate(db)
         if DEMO and not db.execute('SELECT COUNT(*) FROM people').fetchone()[0]:seed(db)
@@ -100,6 +104,81 @@ def text_field(d,key,limit):
     require(isinstance(item,str) and 0<len(item.strip())<=limit,f'请输入 1 到 {limit} 字')
     return item.strip()
 
+
+# 创建中的记录不充当供应商任务号。进程中断后仅转为待核实，绝不因超时自动重发收费请求。
+VIDEO_PENDING_SECONDS = 150
+
+
+def uncertain_video():
+    return dict(status='unknown',code='VIDEO_CREATE_UNKNOWN',
+                message='视频创建结果不确定，请联系管理员核实，勿重复创建')
+
+
+def query_video(db, user, tag, task):
+    try:
+        result = agents.video('',task)
+    except (ValueError, OSError, TypeError, AttributeError, KeyError):
+        return dict(status='unavailable',url='',message='暂时无法查询，请稍后查询原任务')
+    status = result.get('status') if isinstance(result,dict) else None
+    if status in ('failed','expired','cancelled','canceled'):
+        db.execute('UPDATE resources SET task=NULL WHERE user=? AND tag=? AND task=?',(user,tag,task))
+    elif status not in ('submitted','queued','running','succeeded','unavailable'):
+        return dict(status='unavailable',url='')
+    return result
+
+
+def video_request(db, user, tag, items, confirmed):
+    key = (user,tag)
+    sql = db.execute
+    # 第一段短事务：重新读取任务号并原子占位，同一学生、同一知识点至多一个创建者。
+    with db:
+        sql('BEGIN IMMEDIATE')
+        row = sql('SELECT task,lesson FROM resources WHERE user=? AND tag=?',key).fetchone()
+        task = row['task'] if row else None
+        if not task:
+            pending = sql('SELECT state,started FROM video_creations WHERE user=? AND tag=?',key).fetchone()
+            now = int(time.time())
+            if pending:
+                if pending['state']=='creating' and now-pending['started'] < VIDEO_PENDING_SECONDS:
+                    return dict(status='creating')
+                sql("UPDATE video_creations SET state='unknown' WHERE user=? AND tag=?",key)
+                return uncertain_video()
+            require(confirmed is True,'请确认生成视频')
+            require(agents.ready()['video'],'请先配置 Seedance')
+            lesson = json.loads(row['lesson']) if row and row['lesson'] else learning.local_lesson(tag,items)
+            script = lesson['script']
+            attempt = secrets.token_hex(16)
+            sql("INSERT INTO video_creations(user,tag,attempt,started,state) VALUES(?,?,?,?,'creating')",
+                (*key,attempt,now))
+
+    # 退出 with 时已提交；查询、创建都不持有 SQLite 写锁。
+    if task:
+        return query_video(db,user,tag,task)
+    try:
+        task = agents.video(script)
+        if not isinstance(task,str) or not re.fullmatch(r'[a-zA-Z0-9_-]+',task):
+            raise ValueError('无有效任务编号')
+    except Exception as exc:
+        # 兼容旧接口的 HTTP 明确拒绝和新版模型层错误码。不能将网络异常视作未扣费。
+        rejected = (getattr(exc,'code',None)=='VIDEO_CREATE_FAILED' or
+                    isinstance(exc,HTTPError) and exc.code in (400,401,402,403,404,422,429))
+        with db:
+            if rejected:
+                sql('DELETE FROM video_creations WHERE user=? AND tag=? AND attempt=?',(*key,attempt))
+                return dict(status='failed',code='VIDEO_CREATE_FAILED',message='视频创建被拒绝，请检查配置或额度后重新确认')
+            sql("UPDATE video_creations SET state='unknown' WHERE user=? AND tag=? AND attempt=?",(*key,attempt))
+        return uncertain_video()
+
+    # 第二段短事务：保存真实任务号与移除占位必须同时成功，避免覆盖其他批次。
+    with db:
+        removed = sql('DELETE FROM video_creations WHERE user=? AND tag=? AND attempt=?',(*key,attempt))
+        if not removed.rowcount:
+            return uncertain_video()
+        sql("""INSERT INTO resources(user,tag,task) VALUES(?,?,?)
+            ON CONFLICT(user,tag) DO UPDATE SET task=excluded.task""",(*key,task))
+    return dict(status='submitted')
+
+
 class Handler(BaseHTTPRequestHandler):
     def reply(self,data,kind='application/json',code=200):
         raw=data if isinstance(data,bytes) else dump(data).encode()
@@ -139,6 +218,8 @@ class Handler(BaseHTTPRequestHandler):
                 db.row_factory=sqlite3.Row
                 result=self.route(db,self.path[1:],data)
             self.reply(result)
+        except exam.ExamError as e:
+            self.reply(e.response,code=400)
         except (ValueError,sqlite3.IntegrityError,csv.Error) as e:
             self.reply(dict(error=str(e) if type(e)==ValueError else '数据格式异常或已交卷，请检查后再试'),code=400)
         except Exception as e:
@@ -248,28 +329,19 @@ class Handler(BaseHTTPRequestHandler):
                         DO UPDATE SET attempts=attempts+1,correct=correct+excluded.correct''',(u,a['tag'],int(a['correct'])))
                 return {}
             require(tag in groups,'该知识点暂无错题')
-            row=sql('SELECT * FROM resources WHERE user=? AND tag=?',(u,tag)).fetchone()
-            task=row['task'] if row else None
-            lesson=json.loads(row['lesson']) if row and row['lesson'] else learning.local_lesson(tag,groups[tag])
-            if op=='lesson':
-                if d.get('ai'):
-                    require(agents.ready()['chat'],'请先配置文本模型')
-                    lesson=learning.create_lesson(tag,groups[tag])
-                    sql('''INSERT INTO resources(user,tag,lesson) VALUES(?,?,?)
-                        ON CONFLICT(user,tag) DO UPDATE SET lesson=excluded.lesson''',(u,tag,dump(lesson)))
-                return dict(lesson=lesson,hasTask=bool(task))
-            if task:
-                status=agents.video('',task)
-                if status['status'] in ('failed','expired','cancelled','canceled'):
-                    sql('UPDATE resources SET task=NULL WHERE user=? AND tag=? AND task=?',(u,tag,task))
-                return status
-            require(d.get('confirmed') is True,'请确认生成视频')
-            sql('BEGIN IMMEDIATE')
-            require(not sql('SELECT task FROM resources WHERE user=? AND tag=? AND task IS NOT NULL',(u,tag)).fetchone(),'任务已经创建')
-            task=agents.video(lesson['script'])
-            sql('''INSERT INTO resources(user,tag,task) VALUES(?,?,?)
-                ON CONFLICT(user,tag) DO UPDATE SET task=excluded.task''',(u,tag,task))
-            return dict(status='submitted')
+            if op=='video':
+                return video_request(db,u,tag,groups[tag],d.get('confirmed'))
+            if d.get('ai'):
+                require(agents.ready()['chat'],'请先配置文本模型')
+                lesson=learning.create_lesson(tag,groups[tag])
+                sql("""INSERT INTO resources(user,tag,lesson) VALUES(?,?,?)
+                    ON CONFLICT(user,tag) DO UPDATE SET lesson=excluded.lesson""",(u,tag,dump(lesson)))
+            # 同一个快照检查真实任务与创建占位，避免创建完成瞬间误报无任务。
+            row=sql("""SELECT r.lesson,r.task,v.state FROM (SELECT ? AS user,? AS tag) AS target
+                       LEFT JOIN resources AS r USING(user,tag)
+                       LEFT JOIN video_creations AS v USING(user,tag)""",(u,tag)).fetchone()
+            lesson=json.loads(row['lesson']) if row['lesson'] else learning.local_lesson(tag,groups[tag])
+            return dict(lesson=lesson,hasTask=bool(row['task'] or row['state']))
         raise ValueError('功能不可用')
 
     def exam_route(self,db,op,d,me,now):
@@ -306,7 +378,8 @@ class Handler(BaseHTTPRequestHandler):
         timing=exam.timing(p,now)
         if op=='switch':
             require(not student)
-            require(not timing['expired'],'考试已截止，不能再次开放')
+            if timing['expired']:
+                raise exam.ExamError('EXAM_EXPIRED','考试已截止，不能再次开放',**timing)
             sql('UPDATE papers SET active=1-active WHERE id=?',(pid,))
             return {}
         qs=json.loads(p['qs'])
@@ -320,9 +393,7 @@ class Handler(BaseHTTPRequestHandler):
         r=sql('SELECT * FROM results WHERE paper=? AND user=?',(pid,u)).fetchone()
         if student and not r:
             require(p['grade']==me['grade'],'考试未开放')
-            require(not timing['expired'],'考试已截止，未交卷')
-            require(p['active'],'教师已暂时关闭考试，已同步草稿保留')
-            require(p['start']<=now,'还没到开考时间')
+            exam.check_open(p,timing)
         if op=='paper':
             if not student:return dict(qs=qs,**timing)
             if not r:
@@ -331,11 +402,14 @@ class Handler(BaseHTTPRequestHandler):
             a=json.loads(r['answers'])
             return dict(qs=qs,answers=a,score=r['score'],**timing,**agents.review(qs,a))
         if op in ('submit','draft'):
-            require(student and not r,'已交卷或无权提交')
-            if op=='draft':
-                return dict(**exam.save_draft(db,pid,u,d,len(qs),now),**timing)
+            require(student,'无权提交')
+            if r:
+                raise exam.ExamError('ALREADY_SUBMITTED','已交卷或无权提交',**timing)
             answers=d.get('answers')
             exam.validate(answers,len(qs))
+            revision=exam.check_revision(db,pid,u,d.get('revision'))
+            if op=='draft':
+                return dict(**exam.save_draft(db,pid,u,answers,revision,now),**timing)
             exam.finish(db,pid,u,qs,answers,percentage)
             return {}
         raise ValueError('功能不可用')

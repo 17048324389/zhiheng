@@ -4,6 +4,22 @@ import json
 from identity import require
 
 
+class ExamError(ValueError):
+    """保留 ValueError 的结算保存点语义，同时提供稳定的前端错误码。"""
+    def __init__(self, code, message, **fields):
+        super().__init__(message)
+        self.response = dict(code=code, error=message, **fields)
+
+
+def check_open(paper, timing):
+    if timing['expired']:
+        raise ExamError('EXAM_EXPIRED', '考试已截止，未交卷', **timing)
+    if not paper['active']:
+        raise ExamError('EXAM_PAUSED', '教师已暂时关闭考试，已同步草稿保留', **timing)
+    if timing['now'] < paper['start']:
+        raise ExamError('EXAM_NOT_STARTED', '还没到开考时间', start=paper['start'], **timing)
+
+
 def migrate(db):
     # 旧卷没有截止时间；只加可空列，历史答卷及其分数不做重算。
     if 'end_at' not in {row[1] for row in db.execute('PRAGMA table_info(papers)')}:
@@ -71,14 +87,18 @@ def open_draft(db, paper, user, size, now):
     return load_draft(db, paper['id'], user)
 
 
-def save_draft(db, pid, user, data, size, now):
-    answers = data.get('answers')
-    validate(answers, size)
-    previous = load_draft(db, pid, user)
-    revision = previous['revision'] if previous else 0
-    # 客户端可带最近读取的版本，避免断网重试覆盖另一设备的新选择。
-    expected = data.get('revision', revision)
-    require(type(expected) is int and expected == revision, '草稿已更新，请重新获取试卷后同步')
+def check_revision(db, pid, user, expected):
+    # 调用方已持有写锁，检查与后续保存/正式交卷之间不能插入另一设备的写入。
+    if type(expected) is not int or expected < 0:
+        raise ExamError('INVALID_REVISION', '请提供非负整数草稿版本号')
+    row = db.execute('SELECT revision FROM exam_drafts WHERE paper=? AND user=?', (pid, user)).fetchone()
+    current = row[0] if row else 0
+    if expected != current:
+        raise ExamError('DRAFT_CONFLICT', '草稿已更新，请重新获取试卷后同步', revision=current)
+    return current
+
+
+def save_draft(db, pid, user, answers, revision, now):
     db.execute("""INSERT INTO exam_drafts(paper,user,answers,updated_at,revision) VALUES(?,?,?,?,?)
         ON CONFLICT(paper,user) DO UPDATE SET answers=excluded.answers,
         updated_at=excluded.updated_at, revision=excluded.revision""",

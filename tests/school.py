@@ -28,7 +28,7 @@ def fake_api(url,key,data=None):
     return {'choices':[{'message':{'content':result}}]}
 def session():
     client=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-    def call(op,bad=False,allow_rejection=False,**args):
+    def call(op,bad=False,allow_rejection=False,full_error=False,**args):
         req=urllib.request.Request(f'http://127.0.0.1:{server.PORT}/'+op,json.dumps(args).encode(),{'Content-Type':'application/json'})
         try:
             r=json.load(client.open(req,timeout=15))
@@ -36,7 +36,8 @@ def session():
             return r
         except urllib.error.HTTPError as e:
             assert (bad or allow_rejection) and e.code==400,(op,e.read())
-            return json.load(e)['error']
+            payload=json.load(e)
+            return payload if full_error else payload['error']
     return call
 def sign(who):
     email=who+identity.SUFFIX
@@ -98,19 +99,19 @@ def check_exam(a,t,s,b):
         state=s('state')
         assert state['papers'][0]['start']==start and start-state['now']==1
         s('paper',bad=True,id=pid)
-        s('submit',bad=True,id=pid,answers=answers)
+        s('submit',bad=True,id=pid,revision=0,answers=answers)
         assert not b('state')['papers'] and not other('state')['papers']
         clock.return_value=start
         paper=s('paper',id=pid)
         assert len(paper['qs'])==3 and all('answer' not in q and 'why' not in q for q in paper['qs'])
         b('paper',bad=True,id=pid)
-        b('submit',bad=True,id=pid,answers=answers)
+        b('submit',bad=True,id=pid,revision=0,answers=answers)
         other('paper',bad=True,id=pid)
         other('analysis',bad=True,id=pid)
         s('analysis',bad=True,id=pid)
-        s('submit',bad=True,id=pid,answers=[0,1])
-        s('submit',id=pid,answers=answers)
-        s('submit',bad=True,id=pid,answers=[0,1,2])
+        s('submit',bad=True,id=pid,revision=0,answers=[0,1])
+        s('submit',id=pid,revision=0,answers=answers)
+        s('submit',bad=True,id=pid,revision=0,answers=[0,1,2])
         assert s('paper',id=pid)['score']==67
         stats=t('analysis',id=pid)
         assert t('state')['papers'][0]['submitted']==1
@@ -124,7 +125,7 @@ def check_exam(a,t,s,b):
         s('record',items=[dict(tag='乘法',correct=True)])
         assert s('study')['history']['乘法']['correct']==1
         assert s('paper',id=pid)['score']==67 and not waiting('study')['history']
-        waiting('submit',id=pid,answers=[1,1,2])
+        waiting('submit',id=pid,revision=0,answers=[1,1,2])
         assert [g['tag'] for g in waiting('study')['groups']]==['加法']
         assert s('study')['groups']==groups and t('analysis',id=pid)['counts']==[1,2,1]
     s('post',message='什么时候复习？')
@@ -163,7 +164,7 @@ def run():
             assert not b('state')['papers']
             b('paper',bad=True,id=future)
             with patch('server.time.time',return_value=time.time()+2):
-                s('submit',answers=[0,0],id=future)
+                s('submit',revision=0,answers=[0,0],id=future)
             assert t('analysis',id=future)['counts']==[0,1]
             tag=QUESTIONS[0]['tag']
             assert s('lesson',tag=tag,ai=True)['lesson']['lecture']=='讲义'
@@ -175,7 +176,7 @@ def run():
             b('lesson',tag=tag,bad=True)
             qs=[dict(QUESTIONS[0],title='取整测试 '+str(i),answer=0) for i in range(8)]
             rounding=t('publish',grade='A',title='百分制取整',qs=qs)['id']
-            s('submit',id=rounding,answers=[0]*5+[1]*3)
+            s('submit',id=rounding,revision=0,answers=[0]*5+[1]*3)
             assert s('paper',id=rounding)['score']==63
             assert t('analysis',id=rounding)['rows'][0]['score']==63
             a('toggle',id='one@dlmu.edu.cn')
