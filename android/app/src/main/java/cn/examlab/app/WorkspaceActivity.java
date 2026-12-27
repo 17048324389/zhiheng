@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.webkit.*;
 import android.net.Uri;
 import android.widget.Toast;
+import android.view.View;
 import java.io.*;
 import java.net.URL;
 
@@ -14,18 +15,24 @@ public class WorkspaceActivity extends Activity {
     private ValueCallback<Uri[]> pending;
     private static final int SELECT_CSV=12, SAVE_CSV=13, EXAM=14;
     protected String path(){return "/?native=1";}
+    protected View content(WebView page){return page;}
+    protected void loading(int percent){}
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         web=new WebView(this);
-        web.setOnApplyWindowInsetsListener((v,insets)->{
+        View screen=content(web);
+        screen.setOnApplyWindowInsetsListener((v,insets)->{
             v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),
                 insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
-            return insets;
+            return insets.consumeSystemWindowInsets();
         });
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
         web.getSettings().setAllowFileAccess(false);
         web.setWebChromeClient(new WebChromeClient(){
+            @Override public void onProgressChanged(WebView page,int percent){
+                loading(percent);
+            }
             @Override public boolean onShowFileChooser(WebView w,ValueCallback<Uri[]> cb,FileChooserParams params){
                 if(pending!=null)pending.onReceiveValue(null);
                 pending=cb;
@@ -61,7 +68,7 @@ public class WorkspaceActivity extends Activity {
                 return true;
             }
         });
-        setContentView(web);
+        setContentView(screen);
         web.loadUrl(LoginActivity.BASE+path());
     }
     private void saveTemplate(){

@@ -84,3 +84,18 @@
 - 换电脑后运行 python -m venv .venv 和 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt，安装扫码与 Edge 测试所需的依赖。日常只用网页时无需安装。
 - .venv\Scripts\python.exe tests/demo.py 用独立临时库和 Edge 验证三端界面。python tests/school.py 用模拟 SMTP、文本、数字人和视频接口验证校园版业务，绝不真实发信或计费。
 - 本项目是课程原型，尚无主观题、考试结束时间、自动收卷、防作弊、并发压测和正式线上部署。课程验收前请补真机演示和接口联调。数据库位于电脑服务端，安卓端通过 Intent 传送试卷编号并回传选项卡。
+## 移动端验收与模型联调
+
+- 用 Git 克隆最新 main，Windows 双击 start.cmd 启动离线演示。校园版需要单独配置，使用「配置知衡.cmd」填写个人电脑上的值，保存后重启校园版。不要使用旧发行包覆盖新版源码。
+- Android 试卷页提供原生字号菜单。系统字号为基准，阅读比例保存在设备的 SharedPreferences。用 build.cmd 重新构建 APK，连接 USB 调试设备并使用「连接安卓手机.cmd」。检查登录、工作台、试卷、返回复盘、字号重启后保留。网页端不会出现原生菜单。
+- 正式考试与练习均按百分制四舍五入，8 题答对 5 题得 63 分。已存历史成绩不重算。开考倒计时只用于等待开考，目前不支持限时自动收卷。
+- 可选文本模型示例见 [硅基流动快速开始](https://docs.siliconflow.cn/cn/userguide/quickstart)。在本机同时填写 CHAT_URL 为 https://api.siliconflow.cn/v1/chat/completions 、CHAT_MODEL 为 Qwen/Qwen2.5-7B-Instruct 和自己的 CHAT_KEY，先核对官方价格。只用虚构试题验证，不提交凭据、个人资料或供应商响应原文。
+- 视频接口状态 unavailable 表示尚无可播放地址，继续查询原任务。学衡服务连接失败时使用带标识的本地复习资料。模型测试均离线运行，不代表真实服务可用。
+- 安装 requirements-dev.txt 中的依赖后，在有 Edge 的电脑运行以下命令。校验使用隔离数据，截图输出到 preview。
+
+```text
+python tests/school.py
+python -m unittest discover -s tests -p test_models.py
+python tests/demo.py
+python tests/test_mobile_ui.py
+```
