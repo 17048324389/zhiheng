@@ -145,18 +145,33 @@ export function mount(host){
  }
  const ro=new ResizeObserver(resize);ro.observe(host);resize()
  const io=new IntersectionObserver(([entry])=>{visible=entry.isIntersecting});io.observe(host)
+ // 以人物为视线原点，近处灵敏，远处仍保留转头余量。
+ function gazeAxis(delta,size,center,viewport){
+  if(drag)return T.MathUtils.clamp(2*delta/size,-1,1)
+  const edge=Math.max(size/2,delta<0?center:viewport-center)
+  const scale=Math.max(size/2,edge*.24)
+  return Math.atan(delta/scale)/Math.atan(edge/scale)
+ }
  function look(e){
-  if(!drag&&e.pointerType!=='mouse')return
+  if(disposed||document.hidden||host.closest('.folded'))return
+  if(drag?e.target!==canvas:e.pointerType!=='mouse')return
   const b=canvas.getBoundingClientRect()
   if(!b.width||!b.height)return
-  x=T.MathUtils.clamp((e.clientX-b.left)/b.width*2-1,-1,1)
-  y=T.MathUtils.clamp((e.clientY-b.top)/b.height*2-1,-1,1)
+  const cx=b.left+b.width/2,cy=b.top+b.height/2
+  x=gazeAxis(e.clientX-cx,b.width,cx,innerWidth)
+  y=gazeAxis(e.clientY-cy,b.height,cy,innerHeight)
  }
+ function rest(){drag=false;x=y=0}
+ function leave(e){if(!drag&&e.pointerType==='mouse')rest()}
+ document.addEventListener('pointermove',look,{capture:true,passive:true})
+ document.addEventListener('pointerleave',leave)
+ window.addEventListener('blur',rest)
  canvas.onpointerdown=e=>{drag=true;down=e.clientX;try{canvas.setPointerCapture(e.pointerId)}catch{};look(e)}
- canvas.onpointermove=look
- canvas.onpointerup=e=>{if(Math.abs(e.clientX-down)<6)greet=performance.now()/1000;drag=false;x=y=0}
- canvas.onpointercancel=()=>{drag=false;x=y=0}
- canvas.onpointerleave=()=>{if(!drag)x=y=0}
+ canvas.onpointerup=e=>{
+  if(drag&&Math.abs(e.clientX-down)<6)greet=performance.now()/1000
+  rest();if(e.pointerType==='mouse')look(e)
+ }
+ canvas.onpointercancel=rest
  function render(ms){
   if(disposed)return
   if(!canvas.isConnected){destroy();return}
@@ -192,6 +207,9 @@ export function mount(host){
  function destroy(){
   if(disposed)return
   disposed=true;cancelAnimationFrame(frame);ro.disconnect();io.disconnect()
+  document.removeEventListener('pointermove',look,true)
+  document.removeEventListener('pointerleave',leave)
+  window.removeEventListener('blur',rest)
   delete host.__setViseme
   const geometries=new Set()
   scene.traverse(o=>{if(o.geometry)geometries.add(o.geometry)})
