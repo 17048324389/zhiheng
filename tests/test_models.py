@@ -512,9 +512,13 @@ class TestVideoCreateErrors(unittest.TestCase):
         with self.assertRaises(agents.VideoCreateFailed):
             self._create(side_effect=agents.ModelError('RATE_LIMITED', '限流'))
 
-    def test_500_failed(self):
-        with self.assertRaises(agents.VideoCreateFailed):
-            self._create(side_effect=agents.ModelError('HTTP_ERROR', '错误（500）'))
+    def test_http_creation_status(self):
+        for code in (401, 429, 408, 500, 504):
+            expected = agents.VideoCreateFailed if code in (401, 429) else agents.VideoCreateUnknown
+            with self.subTest(code=code), patch.dict(os.environ, VIDEO_ENV), patch(
+                    'urllib.request.urlopen', side_effect=http_error(code)):
+                with self.assertRaises(expected):
+                    agents.video('测试脚本')
 
     def test_timeout_unknown(self):
         with self.assertRaises(agents.VideoCreateUnknown) as ctx:

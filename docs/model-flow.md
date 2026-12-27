@@ -99,7 +99,7 @@ sequenceDiagram
     else 无任务且 confirmed 为真
         V->>A: video(script)
         A->>R: 创建收费任务（不自动重试）
-        alt 供应商明确拒绝（401/403/402/429/其他 HTTP 错误）
+        alt 供应商明确拒绝（401/403/402/429 等明确拒绝，408 与 5xx 需核实）
             A-->>V: VideoCreateFailed，code=VIDEO_CREATE_FAILED
             V-->>S: failed，可检查配置或额度后重新确认
         else 超时/中断/缺有效编号

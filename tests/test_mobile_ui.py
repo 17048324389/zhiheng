@@ -1408,6 +1408,13 @@ def main():
             r3_page.wait_for_selector(".choice")
             r3_page.locator(".choice").first.click()
             r3_page.wait_for_selector("#conflictCard")
+            # 重新打开同一试卷时，必须先处理两份不同的草稿，禁止静默覆盖。
+            before_reopen = len(r3_draft_calls)
+            r3_page.evaluate("openPaper(931, true)")
+            r3_page.wait_for_selector("#conflictCard")
+            r3_page.evaluate("submitExam()")
+            assert len(r3_draft_calls) == before_reopen
+            assert r3_page.evaluate("draftConflict.cloudAnswers") == r3_cloud_ans
             check_viewports(r3_page, "conflict-card")
             check_viewports(r3_page, "conflict-card-landscape", LANDSCAPE_VIEWPORTS)
             check_zoom_130(r3_page, "conflict-card")

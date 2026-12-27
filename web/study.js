@@ -543,6 +543,16 @@ async function openPaper(id,direct=false){
   if(lock.expired)return renderExpiredView(R)
   examLocked=lock.locked;examLockReason=lock.reason
   index=Math.max(0,A.indexOf(null))
+  // 本机缓存只有答案，没有版本凭据。重进时不能把云端版本直接授予不同的本机答案。
+  if(srv && draftRevision>0 && localSaved && !sameAnswers(localSaved,srv.answers)){
+   draftConflict={
+    localAnswers:localSaved.slice(),localRevision:'未知',
+    cloudAnswers:srv.answers.slice(),cloudRevision:draftRevision,
+    loading:false,showDiff:true,error:'',
+    message:'本机答案与云端已保存的答案不同，请核对后选择保留哪一份。'
+   }
+   draftSyncState='conflict'
+  }
   question()
  }catch(e){
   if(pid!==id||!view?.isConnected)return

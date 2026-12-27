@@ -32,6 +32,9 @@ def remote(url, key, data=None):
         with urllib.request.urlopen(req,timeout=75) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
+        # 请求可能已经到达供应商。超时或服务端错误不能证明视频未创建。
+        if e.code == 408 or 500 <= e.code < 600:
+            raise ModelError('RESULT_UNCERTAIN',f'模型请求结果待核实（{e.code}）') from None
         if e.code == 429:
             raise ModelError('RATE_LIMITED','模型接口触发限流，请稍后再试') from None
         if e.code in (401, 403):

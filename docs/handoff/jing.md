@@ -8,7 +8,7 @@
 - 健壮的模型 JSON 解析：自动剥离 Markdown 代码块，按字符串感知的括号匹配定位最外层数组/对象；空结果、损坏 JSON、题量不符返回可读错误，统一通过 `check()` 校验。
 - 出题质量门：`check()` 新增重复题干拦截（题干归一化后比较，忽略空白与标点），`audit()` 增强审题提示，覆盖知识准确性、歧义、选项互斥、干扰项与答案分布；题目必须经教师预览确认后才发布。
 - 错题数据最小化：只外发知识点、题干、选项、正确答案、解析与误选，不含邮箱、班级等真实身份信息。
-- 视频创建二分：明确拒绝（401/403/402/429/其他 HTTP 错误）抛 `VideoCreateFailed`（VIDEO_CREATE_FAILED）；超时、中断、缺有效编号抛 `VideoCreateUnknown`（VIDEO_CREATE_UNKNOWN），禁止自动重复创建。
+- 视频创建二分：明确拒绝（401/403/402/429 等明确拒绝，408 与 5xx 需核实）抛 `VideoCreateFailed`（VIDEO_CREATE_FAILED）；超时、中断、缺有效编号抛 `VideoCreateUnknown`（VIDEO_CREATE_UNKNOWN），禁止自动重复创建。
 - 视频状态机：覆盖 submitted、queued、running、succeeded、failed、unknown、expired、cancelled（canceled 自动归一）、unavailable；缺有效地址时保留原任务、只查询，不自动创建收费任务。
 - 学衡保留数字人 → 文本模型 → 本地规则的降级链，外部 video_url 经服务端转换；在线异常时降级并加「在线服务暂不可用 · 本地复习」前缀。
 
@@ -32,6 +32,7 @@ CHAT_URL → CHAT_MODEL → CHAT_KEY → ARK_KEY → SEEDANCE_MODEL。演示模�
 | AUTH_FAILED | HTTP 401/403，密钥无效或无权限 | VIDEO_CREATE_FAILED |
 | INSUFFICIENT_BALANCE | HTTP 402，余额不足 | VIDEO_CREATE_FAILED |
 | RATE_LIMITED | HTTP 429，触发限流 | VIDEO_CREATE_FAILED |
+| RESULT_UNCERTAIN | HTTP 408 或 5xx | VIDEO_CREATE_UNKNOWN |
 | HTTP_ERROR | 其他 HTTP 状态码错误 | VIDEO_CREATE_FAILED |
 | NETWORK_ERROR | 超时、连接中断 | VIDEO_CREATE_UNKNOWN |
 | BAD_RESPONSE | 返回内容无法解析 | VIDEO_CREATE_UNKNOWN |
