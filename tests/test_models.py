@@ -486,5 +486,125 @@ class TestVideoRequery(unittest.TestCase):
             self.assertIn('task-1', call.args[0])
 
 
+class TestVideoCreateErrors(unittest.TestCase):
+    def _create(self, side_effect=None, ret=None):
+        if side_effect is not None:
+            patched = patch('agents.remote', side_effect=side_effect)
+        else:
+            patched = patch('agents.remote', return_value=ret)
+        with patch.dict(os.environ, VIDEO_ENV), patched:
+            return agents.video('脚本', None)
+
+    def test_401_failed(self):
+        with self.assertRaises(agents.VideoCreateFailed) as ctx:
+            self._create(side_effect=agents.ModelError('AUTH_FAILED', '密钥无效'))
+        self.assertEqual(ctx.exception.code, 'VIDEO_CREATE_FAILED')
+
+    def test_403_failed(self):
+        with self.assertRaises(agents.VideoCreateFailed):
+            self._create(side_effect=agents.ModelError('AUTH_FAILED', '无权限'))
+
+    def test_402_failed(self):
+        with self.assertRaises(agents.VideoCreateFailed):
+            self._create(side_effect=agents.ModelError('INSUFFICIENT_BALANCE', '余额不足'))
+
+    def test_429_failed(self):
+        with self.assertRaises(agents.VideoCreateFailed):
+            self._create(side_effect=agents.ModelError('RATE_LIMITED', '限流'))
+
+    def test_500_failed(self):
+        with self.assertRaises(agents.VideoCreateFailed):
+            self._create(side_effect=agents.ModelError('HTTP_ERROR', '错误（500）'))
+
+    def test_timeout_unknown(self):
+        with self.assertRaises(agents.VideoCreateUnknown) as ctx:
+            self._create(side_effect=agents.ModelError('NETWORK_ERROR', '超时'))
+        self.assertEqual(ctx.exception.code, 'VIDEO_CREATE_UNKNOWN')
+
+    def test_bad_response_unknown(self):
+        with self.assertRaises(agents.VideoCreateUnknown):
+            self._create(side_effect=agents.ModelError('BAD_RESPONSE', '无法解析'))
+
+    def test_raw_url_error_unknown(self):
+        with self.assertRaises(agents.VideoCreateUnknown):
+            self._create(side_effect=urllib.error.URLError('down'))
+
+    def test_return_list_unknown(self):
+        with self.assertRaises(agents.VideoCreateUnknown):
+            self._create(ret=[])
+
+    def test_return_text_unknown(self):
+        with self.assertRaises(agents.VideoCreateUnknown):
+            self._create(ret='x')
+
+    def test_missing_id_unknown(self):
+        with self.assertRaises(agents.VideoCreateUnknown):
+            self._create(ret={})
+
+    def test_empty_id_unknown(self):
+        with self.assertRaises(agents.VideoCreateUnknown):
+            self._create(ret={'id': ''})
+
+    def test_illegal_id_unknown(self):
+        with self.assertRaises(agents.VideoCreateUnknown):
+            self._create(ret={'id': 'bad id!!'})
+
+    def test_valid_id(self):
+        self.assertEqual(self._create(ret={'id': 'task-9'}), 'task-9')
+
+
+class TestVideoQueryStates(unittest.TestCase):
+    def _query(self, payload=None, side_effect=None):
+        if side_effect is not None:
+            patched = patch('agents.remote', side_effect=side_effect)
+        else:
+            patched = patch('agents.remote', return_value=payload)
+        with patch.dict(os.environ, VIDEO_ENV), patched:
+            return agents.video('脚本', 'task-1')
+
+    def test_unknown_status_unavailable(self):
+        self.assertEqual(self._query({'status': 'weird', 'content': {}})['status'], 'unavailable')
+
+    def test_empty_status_unavailable(self):
+        self.assertEqual(self._query({'content': {}})['status'], 'unavailable')
+
+    def test_query_not_object(self):
+        self.assertEqual(self._query(payload=[])['status'], 'unavailable')
+
+    def test_query_model_error_raises(self):
+        with self.assertRaises(ValueError):
+            self._query(side_effect=agents.ModelError('AUTH_FAILED', '密钥'))
+
+    def test_query_raw_url_error_raises(self):
+        with self.assertRaises(ValueError):
+            self._query(side_effect=urllib.error.URLError('down'))
+
+    def test_submitted_state(self):
+        self.assertEqual(self._query({'status': 'submitted', 'content': {}})['status'], 'submitted')
+
+
+class TestQuestionQuality(unittest.TestCase):
+    def test_duplicate_titles_detected(self):
+        q1 = dict(Q)
+        q2 = dict(Q, answer=1)
+        self.assertEqual(agents.duplicate_titles([q1, q2]), [2])
+
+    def test_normalize_ignores_space_punct(self):
+        q1 = dict(Q)
+        q2 = dict(Q, title=Q['title'] + '  ，！')
+        self.assertEqual(agents.duplicate_titles([q1, q2]), [2])
+
+    def test_check_duplicate_raises(self):
+        q1 = dict(Q)
+        q2 = dict(Q, answer=1)
+        with self.assertRaisesRegex(ValueError, '重复题干'):
+            agents.check([q1, q2])
+
+    def test_check_distinct_titles_pass(self):
+        q1 = dict(QUESTIONS[0])
+        q2 = dict(QUESTIONS[1])
+        self.assertEqual(len(agents.check([q1, q2])), 2)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

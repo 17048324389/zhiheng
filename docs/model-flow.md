@@ -5,8 +5,8 @@
 | 标记 | 含义 | 当前状态 |
 |---|---|---|
 | 本地规则 | 无密钥、断网或异常时使用本机讲义与关键词规则 | 已实现，默认保底 |
-| 真实模型 | 通过 HTTPS 调用硅基流动 Qwen 文本模型、方舟 Seedance | 文本待联调；视频在组长机联调 |
-| 模拟测试 | 单元测试用 mock 替换外部调用，无网络无密钥 | 已实现，73 项离线测试 |
+| 真实模型 | 通过 HTTPS 调用硅基流动 GLM-4-9B 文本模型、方舟 Seedance | 文本已真实联调；视频在组长机联调 |
+| 模拟测试 | 单元测试用 mock 替换外部调用，无网络无密钥 | 已实现，97 项离线测试 |
 | 未实现数字人 | AVATAR 独立数字人接口 | 接口已适配，当前未配置、未启用 |
 
 ## 图 1：学衡 tutor 能力选择与异常降级
@@ -52,7 +52,7 @@ sequenceDiagram
     participant V as server.py
     participant L as learning.py
     participant A as agents.py
-    participant M as Qwen 文本模型
+    participant M as GLM-4-9B 文本模型
     T->>V: POST /generate
     V->>A: generate(topic,n)
     A->>M: chat(出题提示词)
@@ -98,10 +98,18 @@ sequenceDiagram
         end
     else 无任务且 confirmed 为真
         V->>A: video(script)
-        A->>R: 创建收费任务
-        R-->>A: 任务 id
+        A->>R: 创建收费任务（不自动重试）
+        alt 供应商明确拒绝（401/403/402/429/其他 HTTP 错误）
+            A-->>V: VideoCreateFailed，code=VIDEO_CREATE_FAILED
+            V-->>S: failed，可检查配置或额度后重新确认
+        else 超时/中断/缺有效编号
+            A-->>V: VideoCreateUnknown，code=VIDEO_CREATE_UNKNOWN
+            V-->>S: unknown，禁止自动重复创建，需人工核实
+        else 正常返回
+            R-->>A: 任务 id，经格式校验后返回
+        end
     end
-    Note over S,R: 本轮在本机用 mock 模拟缺地址、失败、过期、取消；真实联调在组长机核对费用后进行
+    Note over S,R: 本机用 mock 模拟缺地址、失败、过期、取消、限流与超时；真实联调在组长机核对费用后进行
 ```
 
 ## 图 4：单元测试如何用 mock 做离线模拟
@@ -122,6 +130,23 @@ sequenceDiagram
     C-->>X: 结果
     Note over X,K: 离线、无密钥、无真实学生数据，覆盖正常与异常分支
 ```
+
+## 多 Agent 职责划分（输入、输出与异常处理）
+
+| 阶段 | 负责模块 | 输入 | 输出 | 异常处理 |
+|---|---|---|---|---|
+| 错题归集 | learning.mistakes | 试卷题目、答案（可含 null） | 按知识点分组的错题 | null 不当下标，未作答同样入组 |
+| 学情诊断 | create_lesson 第 1 次 chat | 题干、选项、答案、误选（含 null） | 诊断文本，区分答错与未作答 | 在线异常向上抛，由调用方降级 |
+| 讲义/图谱/分镜 | create_lesson 第 2 次 chat | 诊断与参考解析 | lecture、3～6 个 branches、script | 结构与分支数校验，不符即报错 |
+| 本地讲义 | learning.local_lesson | 单个知识点错题 | 本地讲义、分支、脚本 | 纯本地规则，无外部依赖 |
+| 变式练习 | learning.practice | 错题组、历史、是否 AI | 1～3 道新情境题 | 重复原题即报错，可降级本地题 |
+| 学衡对话 | learning.tutor | 提问、错题组、知识点 | 文本（可带视频） | 在线异常降级本地并加前缀 |
+| 视频创建 | agents.video | 讲解脚本 | 经校验的有效任务号 | 明确失败 / 结果不确定二分 |
+| 视频查询 | agents._query_video | 任务号 | status、url | 异常归 unavailable，不删任务号 |
+
+**整体调用顺序：** 交卷 → mistakes 错题归集 → local_lesson 本地保底 → 教师确认后 create_lesson（先诊断、再讲义）→ 学生确认后视频创建与轮询 → practice 变式练习；tutor 学衡可在任意阶段答疑。
+
+**统一异常约定：** 模型层异常均为 `ModelError`（继承 ValueError），携带稳定 `code` 与中文 `message`；视频创建明确拒绝抛 `VideoCreateFailed`（VIDEO_CREATE_FAILED），超时/中断/缺编号抛 `VideoCreateUnknown`（VIDEO_CREATE_UNKNOWN）。前端可依据 code 区分状态，不要只匹配中文文案。
 
 ## 边界说明
 
