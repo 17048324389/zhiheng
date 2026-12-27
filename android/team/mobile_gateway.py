@@ -47,7 +47,8 @@ class MobileGateway:
     def request(self, link, op, data):
         host, token = link
         req = Request('https://' + host + '/' + op, json.dumps(data, ensure_ascii=False).encode(),
-                      {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+                      {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
+                       'User-Agent': 'Zhiheng/0.4.3 (Android)'})
         with build_opener(Direct).open(req, timeout=12 if op=='check' else 70) as response:
             result = json.loads(response.read(65536))
         if not isinstance(result, dict) or result.get('ok') is not True:
