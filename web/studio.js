@@ -16,7 +16,7 @@ function editor(){
   const startPreview=startAt&&new Date(startAt).getTime()?when(Math.floor(new Date(startAt).getTime()/1000)):'立即开考'
   const durTrim=String(durationMinutes??'').trim()
   const durPreview=durTrim?durTrim+' 分钟':'不限时'
-  frame(`<div class="narrow stack"><h1>创建试卷</h1>${noClassWarning}<div class="card"><label>试卷名称<input maxlength="60" id="title" value="${esc(paperTitle)}" placeholder="例如：移动开发期末测验" oninput="paperTitle=this.value"></label>
+  frame(`<div class="narrow stack"><div class="between wrap"><h1>创建试卷</h1><span class="badge-info">${draft.length} / 30 题</span></div>${noClassWarning}<div class="card"><label>试卷名称<input maxlength="60" id="title" value="${esc(paperTitle)}" placeholder="例如：移动开发期末测验" oninput="paperTitle=this.value"></label>
   <div class="row"><label class="grow">发布班级<select id="grade" ${hasClasses?'':'disabled'} onchange="grade=this.value">${classOptions(grade)}</select></label></div>
   <label>开考时间 · 留空立即开考<input type="datetime-local" id="start" value="${esc(startAt)}" oninput="startAt=this.value"></label>
   <label>作答时长（分钟）· 留空表示不限时<input type="number" id="duration" min="1" max="10080" step="1" inputmode="numeric" value="${esc(durationMinutes)}" placeholder="留空表示不限时" oninput="durationMinutes=this.value;const d=$('durationPreview');if(d)d.textContent=this.value.trim()?this.value.trim()+' 分钟':'不限时'"></label></div>

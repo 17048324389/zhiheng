@@ -2,31 +2,36 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#2454e8">
 <title>学衡 · 互动预览</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:#eef4fc;color:#162d55;font:16px/1.6 system-ui,sans-serif}
-main{margin:14px;width:min(540px,calc(100% - 28px));background:white;box-shadow:0 24px 60px #0a36761c;border:1px solid white;border-radius:28px;overflow:hidden}
-section{position:relative;overflow:hidden;background:radial-gradient(ellipse at 70% 65%,#eafffa,#c8f5f7 39%,#a6ceff 85%)}
-section:before{content:'';position:absolute;inset:12% 4% -22%;border-radius:50%;border:1px solid #ffffffbe;transform:rotate(26deg)}
-#actor{position:relative;width:100%;height:min(56vh,460px);display:grid;place-items:center}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:#f2f6fd;color:#142342;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+main{margin:16px;width:min(540px,calc(100% - 32px));background:#fff;box-shadow:0 22px 58px #102a6816;border:1px solid #dbe4f4;border-radius:28px;overflow:hidden}
+section{position:relative;overflow:hidden;background:radial-gradient(ellipse at 72% 28%,#e8fbf8,#cceff4 40%,#b7d2ff 86%)}
+section:before{content:'';position:absolute;inset:12% 4% -22%;border-radius:50%;border:1px solid #ffffffc4;transform:rotate(24deg)}
+#actor{position:relative;width:100%;height:min(54vh,440px);display:grid;place-items:center;color:#1b3668;font-size:14px;padding:16px;text-align:center}
 canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:pan-y;cursor:grab}
-footer{padding:18px 22px 24px}
-h1{margin:0;font-size:23px}
-small{font-weight:500;font-size:13px;color:#3271a4}
-p{margin:6px 0 18px;font-size:14px;color:#51688b}
-nav{display:flex;gap:8px}
-button{border:1px solid #d9e6fe;background:#f2f7ff;color:#2444ad;border-radius:14px;font:600 14px system-ui;min-height:46px;flex:1;cursor:pointer}
-button[aria-pressed=true]{color:white;background:#2659df}
+canvas:active{cursor:grabbing}
+footer{padding:20px 22px 24px}
+h1{margin:0;font-size:23px;letter-spacing:-.2px;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+small{font-weight:600;font-size:13px;color:#08a99a}
+p{margin:8px 0 18px;font-size:14px;color:#556580}
+nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+button{border:1px solid #d7e2f5;background:#f4f7fe;color:#2454e8;border-radius:14px;font:600 14px system-ui;min-height:46px;padding:0 8px;cursor:pointer;transition:.16s}
+button:hover{background:#e8efff;border-color:#9eb7ff}
+button:focus-visible{outline:2px solid #2454e8;outline-offset:2px}
+button[aria-pressed=true]{color:#fff;background:linear-gradient(135deg,#2454e8,#1b43c6);border-color:transparent;box-shadow:0 6px 16px #2454e82e}
+@media(prefers-reduced-motion:reduce){button{transition:none}}
 </style>
 </head>
 <body>
 <main>
 <section><div id="actor"></div></section>
-<footer><h1>学衡　<small>知衡 · 学习助手</small></h1>
+<footer><h1>学衡<small>知衡 · 三维学习助手</small></h1>
 <p id="tip" role="status">拖动转头，轻点打招呼。选择下方动作，观察表情变化。</p>
-<nav><button aria-pressed="true">待机</button><button>思考</button><button>说话</button><button>朗读</button></nav>
+<nav><button type="button" aria-pressed="true">待机</button><button type="button">思考</button><button type="button">说话</button><button type="button">朗读</button></nav>
 </footer></main>
 <script type="module">
 import {mount} from './avatar.js'
@@ -35,18 +40,24 @@ const info=tip.textContent
 let seq=0
 function mode(i){
  const current=++seq
- window.speechSynthesis?.cancel()
+ try{window.speechSynthesis?.cancel()}catch{}
  buttons.forEach((el,j)=>el.setAttribute('aria-pressed',String(i===j)))
  actor.className=['','actor-thinking','talk',''][i]
  tip.textContent=i===2?'正在展示无声口型。点击朗读，使用设备的中文语音。':info
  if(i!==3)return
- if(!window.speechSynthesis){mode(2);return}
- const line=new SpeechSynthesisUtterance('你好，我是学衡。今天想复习什么？我们可以从一道错题开始。')
- line.lang='zh-CN'
- line.onstart=()=>{if(seq===current)actor.className='talk'}
- line.onend=()=>{if(seq===current)mode(0)}
- line.onerror=()=>{if(seq===current){mode(2);tip.textContent='语音不可用，已切换至无声口型。'}}
- speechSynthesis.speak(line)
+ if(!('speechSynthesis'in window)||!window.speechSynthesis){
+  mode(2);tip.textContent='当前浏览器不支持语音朗读，已切换至无声口型。';return
+ }
+ try{
+  const line=new SpeechSynthesisUtterance('你好，我是学衡。今天想复习什么？我们可以从一道错题开始。')
+  line.lang='zh-CN'
+  line.onstart=()=>{if(seq===current)actor.className='talk'}
+  line.onend=()=>{if(seq===current)mode(0)}
+  line.onerror=()=>{if(seq===current){mode(2);tip.textContent='语音不可用，已切换至无声口型。'}}
+  speechSynthesis.speak(line)
+ }catch{
+  mode(2);tip.textContent='语音不可用，已切换至无声口型。'
+ }
 }
 try{
  const release=mount(actor)

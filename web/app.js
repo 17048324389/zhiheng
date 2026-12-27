@@ -15,11 +15,18 @@ function syncClock(data){
     localOffset=data.now-Date.now()/1000
   }
 }
-async function api(op,d={}){
+async function api(op,d={},opts={}){
   let r
+  const init={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}
+  if(opts&&opts.signal)init.signal=opts.signal
   try{
-    r=await fetch('/'+op,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)})
-  }catch(_){
+    r=await fetch('/'+op,init)
+  }catch(e){
+    if(e?.name==='AbortError'||opts?.signal?.aborted){
+      const err=new Error('已停止生成')
+      err.code='ABORTED';err.aborted=true;err.status=0;err.data={}
+      throw err
+    }
     const err=new Error('网络异常或本地服务未启动，请稍后重试')
     err.code='NETWORK_ERROR';err.network=true;err.status=0;err.data={}
     throw err
@@ -50,7 +57,10 @@ async function api(op,d={}){
   }
   return x
 }
-window.onunhandledrejection=e=>toast(e.reason?.message||'请检查本地服务')
+window.onunhandledrejection=e=>{
+  if(e.reason?.aborted||e.reason?.code==='ABORTED')return
+  toast(e.reason?.message||'请检查本地服务')
+}
 const icon=i=>`<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="${['M4 4h11l5 5v11H4z M8 12l3 3 6-7','M6 3h12v18H6z M9 8h6M9 12h6M9 16h3','M21 12a9 9 0 1 1-9-9M8 11l4 4L21 5','M4 20V4M4 20h17M8 15l4-5 3 2 6-7'][i]}"/></svg>`
 
 const art=`<svg class="art" viewBox="0 0 350 240" aria-hidden="true">
@@ -274,22 +284,108 @@ function setupCard(){
   <div class="setup-item"><small>配置班级数</small><b>${classes} 个</b></div>
   </div><p class="setup-note">配置已填仅表示本机 .env 非空，不代表真实收信或外部接口联调成功</p></div>`
 }
+// 安全读取本机未提交的考试草稿进度（匹配 study.js 的 exam-<demo>-<user>-<pid>- 前缀）
+function findLocalDraftProgress(p){
+  if(!S||!p||p.result)return null
+  const prefix=`exam-${S.demo}-${S.user}-${p.id}-`
+  try{
+    for(let i=0;i<localStorage.length;i++){
+      const k=localStorage.key(i)
+      if(k&&k.startsWith(prefix)){
+        const arr=JSON.parse(localStorage.getItem(k)||'null')
+        if(Array.isArray(arr)&&arr.length){
+          const answered=arr.filter(v=>v!==null&&v!==undefined).length
+          if(answered>0)return {answered,total:arr.length}
+        }
+      }
+    }
+  }catch(_){}
+  return null
+}
 function hall(filter=0){
   const stu=role=='student',ad=role=='admin',all=S.papers,done=all.filter(p=>p.result),pending=all.filter(p=>!p.result&&p.active&&!isPaperExpired(p))
   const current=pending.filter(p=>p.start<=now()),future=pending.filter(p=>p.start>now()).sort((a,b)=>a.start-b.start)
   const paused=all.filter(p=>!p.result&&!p.active&&!isPaperExpired(p))
   const endedUnsub=all.filter(p=>!p.result&&isPaperExpired(p))
-  const top=current[0]||future[0]
-  let hero=stu?['考试大厅',current.length?'有 '+current.length+' 场考试可以开始':'暂无进行中的考试',current.length?'开始考试':'考试安排',current.length?'openPaper('+top.id+')':'schedule()']:ad?['平台概览',S.users.length+' 个账号 · '+(S.classes.length?S.classes.length+' 个班级':'待配置班级'),'管理账号','go(1)']:['考试管理','发布试卷，查看各班答题情况','＋ 创建试卷','go(1)']
   const list=stu?[current.concat(paused),future,done.concat(endedUnsub)][filter]:[all,all.filter(p=>p.active&&!isPaperExpired(p)),all.filter(p=>!p.active||isPaperExpired(p))][filter]
   const sums=stu?[['待考试',current.length],['未开始',future.length],['已完成',done.length]]:[['已发布',pending.length],['定时开考',future.length],['收到答卷',all.reduce((a,p)=>a+p.submitted,0)]]
   const timers=all.filter(p=>p.active&&!p.result&&(p.start>now()||(p.endAt&&p.endAt>now())))
-  const last=done.slice().sort((a,b)=>String(b.result.stamp).localeCompare(String(a.result.stamp)))[0]
-  const recent=stu&&!demo&&last?`<button type="button" class="recent-paper" onclick="openPaper(${last.id})">
-    <span class="ico">${svg('review',22)}</span><span><small>最近一次 · 复盘</small><strong>${esc(last.title)}</strong></span>
-    <b>${last.result.score} 分</b><span aria-hidden="true">›</span></button>`:''
-  if(stu&&!demo&&current.length)hero[1]=esc(top.title)+' · '+top.count+' 题'
-  frame(`<section class="hero"><div><small>${esc(stu?S.grade:roles[role]+'工作台')}</small><h1>${hero[0]}</h1><p>${hero[1]}</p>${btn(hero[2]+'　→',hero[3],'')}</div>${art}</section>${stats(sums)}${recent}
+
+  let heroHtml=''
+  if(stu){
+    const withDraft=current.map(p=>({p,d:findLocalDraftProgress(p)})).filter(x=>x.d)
+    const draftPick=withDraft.sort((a,b)=>b.d.answered-a.d.answered)[0]
+    const activePick=draftPick?.p||current.slice().sort((a,b)=>(a.endAt||4102444800)-(b.endAt||4102444800))[0]
+    if(activePick){
+      const dp=draftPick?.p.id===activePick.id?draftPick.d:null
+      const endTag=activePick.endAt&&activePick.endAt>now()?`<span class="hero-badge" data-end-countdown="${activePick.endAt}">剩余 ${countdown(activePick.endAt)}</span>`:'<span class="hero-badge">不限时</span>'
+      const draftTag=dp?`<span class="hero-badge">草稿 ${dp.answered}/${dp.total}</span>`:''
+      heroHtml=`<section class="hero hero-focus"><div>
+        <div class="hero-kicker">${dp?'继续作答':'正在进行'} · ${esc(activePick.grade||S.grade)}</div>
+        <h1>${esc(activePick.title)}</h1>
+        <div class="hero-meta-row"><span class="hero-badge">${activePick.count} 道单选题</span><span class="hero-badge">满分 100 分</span>${endTag}${draftTag}</div>
+        ${btn((dp?'继续作答':'开始考试')+'　→','openPaper('+activePick.id+')','hero-cta')}
+      </div>${art}</section>`
+    }else if(future.length){
+      const next=future[0]
+      heroHtml=`<section class="hero hero-focus"><div>
+        <div class="hero-kicker">即将开考 · ${esc(next.grade||S.grade)}</div>
+        <h1>${esc(next.title)}</h1>
+        <div class="hero-meta-row"><span class="hero-badge">${next.count} 道单选题</span><span class="hero-badge">开考 ${when(next.start)}</span><span class="hero-badge" data-countdown="${next.start}">距开考 ${countdown(next.start)}</span></div>
+        ${btn('查看考试安排　→','schedule()','hero-cta')}
+      </div>${art}</section>`
+    }else if(paused.length){
+      const pv=paused[0]
+      heroHtml=`<section class="hero hero-focus"><div>
+        <div class="hero-kicker">考试已暂停 · ${esc(pv.grade||S.grade)}</div>
+        <h1>${esc(pv.title)}</h1>
+        <div class="hero-meta-row"><span class="hero-badge">教师已暂时关闭</span><span class="hero-badge">草稿已保留</span></div>
+        ${btn('查看状态　→','openPaper('+pv.id+')','hero-cta')}
+      </div>${art}</section>`
+    }else{
+      heroHtml=`<section class="hero hero-focus"><div>
+        <div class="hero-kicker">${esc(S.grade)} · 考试大厅</div>
+        <h1>当前暂无待考安排</h1>
+        <div class="hero-meta-row"><span class="hero-badge">${done.length?'已完成 '+done.length+' 场考试':'暂无待考任务'}</span><span class="hero-badge">随时复盘巩固</span></div>
+        ${btn('去成绩复盘　→','go(1)','hero-cta')}
+      </div>${art}</section>`
+    }
+  }else if(ad){
+    heroHtml=`<section class="hero hero-focus"><div>
+      <div class="hero-kicker">管理员工作台</div>
+      <h1>平台概览</h1>
+      <div class="hero-meta-row"><span class="hero-badge">${S.users.length} 个账号</span><span class="hero-badge">${S.classes.length?S.classes.length+' 个班级':'待配置班级'}</span></div>
+      ${btn('管理账号　→','go(1)','hero-cta')}
+    </div>${art}</section>`
+  }else{
+    heroHtml=`<section class="hero hero-focus"><div>
+      <div class="hero-kicker">教师工作台</div>
+      <h1>考试管理</h1>
+      <div class="hero-meta-row"><span class="hero-badge">${pending.length} 场已发布</span><span class="hero-badge">${all.reduce((a,p)=>a+p.submitted,0)} 份答卷</span></div>
+      ${btn('＋ 创建试卷　→','go(1)','hero-cta')}
+    </div>${art}</section>`
+  }
+
+  const last=done.slice().sort((a,b)=>String(b.result.stamp||'').localeCompare(String(a.result.stamp||'')))[0]
+  const recentCard=stu&&last?`<div class="recent-card">
+    <span class="ico ${last.result.score>=60?'mint':'orange'}">${svg('review',22)}</span>
+    <div class="grow">
+      <div class="between wrap"><small>最近成绩 · 快速复盘</small><span class="pill ${last.result.score>=60?'mint':'badge-warn'}">${last.result.score} 分</span></div>
+      <strong>${esc(last.title)}</strong>
+    </div>
+    <div class="recent-card-actions">
+      ${btn('复盘错题','openPaper('+last.id+')','')}
+      ${btn('问学衡','go(2)','primary')}
+    </div>
+  </div>`:''
+
+  const avgScore=done.length?Math.round(done.reduce((s,p)=>s+(Number(p.result?.score)||0),0)/done.length):0
+  const progressCard=stu&&done.length?`<div class="progress-card">
+    <div class="between wrap"><small>课程考试进度</small><b>${done.length} / ${all.length} 场 · 均分 ${avgScore} 分</b></div>
+    <div class="progress-bar-wrap"><progress value="${done.length}" max="${Math.max(1,all.length)}"></progress></div>
+  </div>`:''
+
+  frame(`${heroHtml}<div class="quick-strip">${stats(sums)}${progressCard}</div>${recentCard}
   <div class="between"><h2>${stu?'我的考试':'试卷列表'}</h2>${btn(svg('reload',16)+' 刷新','go(0)','link')}</div>
   ${tabs(stu?['进行中','即将开始','已完成']:['全部','已发布','已关闭'],filter,'hall')}
   ${list.length?'<div class="grid">'+list.map(paperTile).join('')+'</div>':empty(stu&&S.grade=='待分班'?'请联系管理员为你的邮箱分班':'此栏暂无考试')}
@@ -303,10 +399,11 @@ function paperTile(p){
   const pillCls=label=='进行中'?'mint':label=='未开始'?'badge-info':label=='已截止'?'badge-err':(label=='已暂停'||label=='已关闭')?'badge-warn':''
   const showStartCountdown=after&&!p.result&&p.active&&!expired
   const showEndCountdown=!!(p.endAt&&p.endAt>now()&&p.active&&!p.result&&!after)
+  const localDraft=stu&&!p.result&&!expired&&p.active&&!after?findLocalDraftProgress(p):null
   const metaRight=p.result?p.result.score+' 分':stu?(p.endAt?'限时作答':'不限时'):p.submitted+' 份答卷'
   const teacherToggle=stu?'':(expired?'<button disabled>已截止不可重开</button>':btn(p.active?'关闭':'开放','switchPaper('+p.id+',this)',''))
   const actionBtn=stu?(p.result?btn('查看复盘','openPaper('+p.id+')','primary'):expired?'<span class="muted">已截止</span>':!p.active?btn('查看状态','openPaper('+p.id+')',''):after?'<span class="muted">等待开考</span>':btn('进入考试','openPaper('+p.id+')','primary')):btn('查看试题','openPaper('+p.id+')','')
-  return `<article class="card paper"><div class="between wrap"><span class="pill ${pillCls}">${label}</span><small>${esc(p.grade)}</small></div>
+  return `<article class="card paper"><div class="between wrap"><div class="row wrap" style="gap:6px"><span class="pill ${pillCls}">${label}</span>${localDraft?`<span class="badge-info">草稿 ${localDraft.answered}/${localDraft.total}</span>`:''}</div><small>${esc(p.grade)}</small></div>
   <h3>${esc(p.title)}</h3><small>${p.count} 道单选题　·　满分 100 分</small>
   <p class="muted">${svg('clock',15)} <span>${when(p.start)}${p.endAt?' · 截止 '+when(p.endAt):''}</span>${showStartCountdown?` <span class="countdown-pill" data-countdown="${p.start}">距开考 ${countdown(p.start)}</span>`:''}${showEndCountdown?` <span class="countdown-pill" data-end-countdown="${p.endAt}">剩余 ${countdown(p.endAt)}</span>`:''}</p>
   <div class="between wrap"><b>${metaRight}</b><div class="row wrap">

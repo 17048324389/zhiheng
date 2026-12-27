@@ -2,12 +2,20 @@
 import * as T from './vendor/three.module.min.js'
 
 export function mount(host){
+ if(!host)return ()=>{}
  const canvas=document.createElement('canvas')
- const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true,powerPreference:'low-power'})
+ let renderer
+ try{
+  renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true,powerPreference:'low-power'})
+ }catch{
+  host.dataset.ready='unavailable'
+  host.textContent='当前设备暂不支持 3D，可继续文字对话。'
+  return ()=>{}
+ }
  const scene=new T.Scene(),camera=new T.OrthographicCamera(-2,2,1.45,-1.95,.1,30)
  camera.position.set(0,0,7)
  const {PI,sin,cos}=Math, V=T.Vector3
- const skin=0xffbd91, hair=0x2a2132, navy=0x172645, white=0xfffafd, sea=0x08bfc8, blue=0x285cec
+ const skin=0xffbd91, hair=0x2a2132, navy=0x172645, white=0xfffafd, sea=0x08bfc8, blue=0x2454e8
  const materials=new Map(),sphere=new T.SphereGeometry(1,36,24)
  function group(parent,x=0,y=0,z=0){
   const g=new T.Group();g.position.set(x,y,z);parent.add(g);return g
@@ -118,26 +126,33 @@ export function mount(host){
  canvas.setAttribute('aria-label','学衡三维助教，左右拖动可转头，轻点打招呼')
  host.replaceChildren(canvas)
  const reduce=matchMedia('(prefers-reduced-motion: reduce)')
+ const maxPixelRatio=()=>(window.innerWidth<500||(navigator.hardwareConcurrency||4)<=4)?1.5:2
+ // 预留口型时间轴挂钩：后续后端返回 visemes 时可直接驱动下颌开合权重（0..1）
+ let extViseme=null
+ host.__setViseme=w=>{extViseme=(w===null||w===undefined)?null:T.MathUtils.clamp(Number(w)||0,0,1)}
  let x=0,y=0,last=0,greet=-5,visible=true,drag=false,disposed=false,frame,down=0
  const resize=()=>{
   const w=host.clientWidth,h=host.clientHeight
   if(!w||!h)return
-  renderer.setPixelRatio(Math.min(devicePixelRatio,2))
-  renderer.setSize(w,h,false)
-  const half=Math.max(1.36,1.7*w/h)
-  camera.left=-half;camera.right=half
-  camera.top=half*h/w-.25;camera.bottom=-half*h/w-.25
-  camera.updateProjectionMatrix()
+  try{
+   renderer.setPixelRatio(Math.min(devicePixelRatio||1,maxPixelRatio()))
+   renderer.setSize(w,h,false)
+   const half=Math.max(1.36,1.7*w/h)
+   camera.left=-half;camera.right=half
+   camera.top=half*h/w-.25;camera.bottom=-half*h/w-.25
+   camera.updateProjectionMatrix()
+  }catch{}
  }
  const ro=new ResizeObserver(resize);ro.observe(host);resize()
  const io=new IntersectionObserver(([entry])=>{visible=entry.isIntersecting});io.observe(host)
  function look(e){
   if(!drag&&e.pointerType!=='mouse')return
   const b=canvas.getBoundingClientRect()
+  if(!b.width||!b.height)return
   x=T.MathUtils.clamp((e.clientX-b.left)/b.width*2-1,-1,1)
   y=T.MathUtils.clamp((e.clientY-b.top)/b.height*2-1,-1,1)
  }
- canvas.onpointerdown=e=>{drag=true;down=e.clientX;canvas.setPointerCapture(e.pointerId);look(e)}
+ canvas.onpointerdown=e=>{drag=true;down=e.clientX;try{canvas.setPointerCapture(e.pointerId)}catch{};look(e)}
  canvas.onpointermove=look
  canvas.onpointerup=e=>{if(Math.abs(e.clientX-down)<6)greet=performance.now()/1000;drag=false;x=y=0}
  canvas.onpointercancel=()=>{drag=false;x=y=0}
@@ -146,41 +161,44 @@ export function mount(host){
   if(disposed)return
   if(!canvas.isConnected){destroy();return}
   frame=requestAnimationFrame(render)
-  if(document.hidden||!visible||ms-last<(reduce.matches?95:32))return
+  if(document.hidden||!visible||!host.clientWidth||!host.clientHeight||host.closest('.folded'))return
+  if(ms-last<(reduce.matches?110:32))return
   last=ms
   const t=ms*.001,think=host.classList.contains('actor-thinking'),talk=host.classList.contains('talk')
-  const wave=Math.max(0,1-(t-greet)/1.4),idle=reduce.matches?0:1
-  const beat=t%4.6,blink=Math.max(.035,Math.min(1,Math.abs(beat-2.9)*11,Math.abs(beat-3.21)*13))
-  body.position.y=idle*.018*sin(t*2)
-  head.rotation.y+=(x*.61+(think?.25:.048*idle*sin(t*1.42))-.045-head.rotation.y)*.145
-  head.rotation.x+=(y*.29+(think?-.15:.018*idle*cos(t*1.2))+.13*wave*sin((t-greet)*11)+(talk?.032*sin(t*5):0)-head.rotation.x)*.18
-  head.rotation.z+=((think?-.105:.028*idle*cos(t*.96))-.037*x+wave*.12-head.rotation.z)*.13
+  const wave=Math.max(0,1-(t-greet)/1.35),idle=reduce.matches?0:1
+  const beat=t%4.9,blink=Math.max(.04,Math.min(1,Math.abs(beat-3.05)*10,Math.abs(beat-3.36)*12))
+  body.position.y=idle*.016*sin(t*1.85)
+  head.rotation.y+=(x*.58+(think?.22:.044*idle*sin(t*1.32))-.04-head.rotation.y)*.14
+  head.rotation.x+=(y*.27+(think?-.13:.016*idle*cos(t*1.12))+.12*wave*sin((t-greet)*9.5)+(talk?.028*sin(t*4.8):0)-head.rotation.x)*.16
+  head.rotation.z+=((think?-.095:.024*idle*cos(t*.92))-.034*x+wave*.1-head.rotation.z)*.12
   for(const {eye,iris,s} of eyes){
-   eye.scale.y=blink*(1-.21*wave)
-   iris.position.x=-s*.01+x*.027+(think?.021:0)
-   iris.position.y=-y*.019+(think?.02:0)
+   eye.scale.y=blink*(1-.19*wave)
+   iris.position.x=-s*.01+x*.026+(think?.02:0)
+   iris.position.y=-y*.018+(think?.018:0)
   }
   for(const {brow,s} of brows){
-   brow.position.y=.187+(think?s*.053:0)+wave*.06+(talk?.015*sin(t*9):0)
-   brow.rotation.z=think?s*.18:-s*.035
+   brow.position.y=.188+(think?s*.05:0)+wave*.055+(talk?.014*sin(t*8.5):0)
+   brow.rotation.z=think?s*.17:-s*.032
   }
-  const amount=talk?.28+.72*Math.abs(sin(15*t)*cos(6*t)):0
-  jaw.scale.y+=(Math.max(.01,amount,wave*.77)-jaw.scale.y)*.49
-  jaw.visible=jaw.scale.y>.065
-  lips.scale.x=think?.62:1+wave*.13
-  lips.scale.y=think?.18:1+wave*.24
+  const procTalk=talk?.24+.68*Math.abs(sin(13.5*t)*cos(5.4*t)):0
+  const targetJaw=extViseme!==null?extViseme:Math.max(.01,procTalk,wave*.62)
+  jaw.scale.y+=(targetJaw-jaw.scale.y)*.32
+  jaw.visible=jaw.scale.y>.055
+  lips.scale.x=think?.66:1+wave*.11
+  lips.scale.y=think?.22:1+wave*.22
   renderer.render(scene,camera)
   if(!host.dataset.ready)host.dataset.ready='3d'
  }
  function destroy(){
   if(disposed)return
   disposed=true;cancelAnimationFrame(frame);ro.disconnect();io.disconnect()
+  delete host.__setViseme
   const geometries=new Set()
   scene.traverse(o=>{if(o.geometry)geometries.add(o.geometry)})
   geometries.forEach(g=>g.dispose());materials.forEach(m=>m.dispose())
   renderer.dispose()
  }
- canvas.addEventListener('webglcontextlost',()=>{destroy();host.dataset.ready='unavailable';host.textContent='3D 暂不可用，可继续文字对话。'})
+ canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();destroy();host.dataset.ready='unavailable';host.textContent='3D 暂不可用，可继续文字对话。'})
  frame=requestAnimationFrame(render)
  return destroy
 }

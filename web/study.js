@@ -899,7 +899,7 @@ function material(t){
  ][t]
  frame(`<div class="narrow stack">${btn('← 学习空间','space()','link')}<h1>${esc(g.tag)}</h1>
  ${tabs(['讲义','讲解视频','思维导图'],t,'material')}${html}
- <div class="row wrap">${btn('重做错题','retry('+focusTopic+')')+btn(variantLabel(),'variant(this,'+focusTopic+')','')+btn('问学衡','assistantPage()','link')}</div>
+ <div class="row wrap">${btn('重做错题','retry('+focusTopic+')')+btn(variantLabel(),'variant(this,'+focusTopic+')','')+btn('问学衡','openTutorForTopic('+focusTopic+')','link')}</div>
  <h2>关联错题</h2>${g.items.map(item=>`<details class="card"><summary>${esc(item.exam)} · 第 ${item.number} 题</summary><h3>${esc(item.q.title)}</h3>${isValidAns(item.choice)?`<p class="bad">误选　${esc(formatOptionText(item.q,item.choice))}</p>`:'<p class="muted">作答　未作答</p>'}<p class="good">正确　${esc(formatOptionText(item.q,item.q.answer))}</p><p class="note">${esc(item.q.why)}</p></details>`).join('')}</div>`,3)
  if(t==1&&videoState?.status==='succeeded'&&isSafeHttps(videoState.url)){
   const mount=$('moviePlayer')
@@ -984,22 +984,278 @@ function setSpeechUI(activeTalk,msg=''){
  if(speakBtn)speakBtn.textContent=activeTalk?'停止朗读':'朗读 / 停止'
  if(st)st.textContent=msg
 }
-// 本标签页按账号和知识点隔离；退出清除会话。外部接口只携带最近六轮。
-let chatTurns=[],chatKey='',chatEpoch=0,releaseAvatar=null,autoRead=false
+// 按账号隔离的多会话存储（localStorage，最多 20 条会话、每条最多 24 轮）；外部接口仅携带最近 6 轮
+const TUTOR_MAX_SESSIONS=20,TUTOR_MAX_TURNS=24
+const tutorStoreKey=()=>'zh-chat-sessions-v1:'+S.demo+':'+S.user
+let chatSessions=[],activeSessionId=null,chatTurns=[],chatEpoch=0,releaseAvatar=null,autoRead=false
+let chatAbortCtrl=null,chatAbortUser=false,chatDrawerOpen=false,chatPinBottom=true,chatFolded=false,codeCopyBuf=[],codeCopySeq=0,starterPrompts=[]
+
+function makeTutorSession(tag=''){
+ return {
+  id:'s-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),
+  title:'新对话',
+  tag:String(tag||''),
+  turns:[],
+  updatedAt:Date.now()
+ }
+}
+function loadTutorStore(){
+ if(!S?.user)return {activeId:null,sessions:[]}
+ try{
+  const parsed=JSON.parse(readStore(tutorStoreKey())||'null')
+  if(parsed&&Array.isArray(parsed.sessions)){
+   const list=parsed.sessions
+    .filter(s=>s&&typeof s.id==='string')
+    .map(s=>({
+     id:s.id,
+     title:typeof s.title==='string'&&s.title.trim()?s.title.trim().slice(0,30):'新对话',
+     tag:typeof s.tag==='string'?s.tag:'',
+     turns:Array.isArray(s.turns)?s.turns.filter(p=>Array.isArray(p)&&p.length===2&&p.every(v=>typeof v==='string')).slice(-TUTOR_MAX_TURNS):[],
+     updatedAt:Number(s.updatedAt)||Date.now()
+    }))
+    .sort((a,b)=>b.updatedAt-a.updatedAt)
+    .slice(0,TUTOR_MAX_SESSIONS)
+   const act=list.some(s=>s.id===parsed.activeId)?parsed.activeId:(list[0]?.id||null)
+   return {activeId:act,sessions:list}
+  }
+ }catch{}
+ return {activeId:null,sessions:[]}
+}
+function saveTutorStore(){
+ if(!S?.user)return
+ chatSessions.sort((a,b)=>b.updatedAt-a.updatedAt)
+ if(chatSessions.length>TUTOR_MAX_SESSIONS)chatSessions=chatSessions.slice(0,TUTOR_MAX_SESSIONS)
+ writeStore(tutorStoreKey(),JSON.stringify({activeId:activeSessionId,sessions:chatSessions}))
+}
+function getActiveSession(){
+ return chatSessions.find(s=>s.id===activeSessionId)||null
+}
+function ensureActiveSession(preferTag=null){
+ const loaded=loadTutorStore()
+ chatSessions=loaded.sessions
+ activeSessionId=loaded.activeId
+ if(preferTag!==null&&preferTag!==''){
+  const matched=chatSessions.find(s=>s.tag===preferTag)
+  if(matched){activeSessionId=matched.id}
+  else{
+   const fresh=makeTutorSession(preferTag)
+   chatSessions.unshift(fresh);activeSessionId=fresh.id
+  }
+ }else if(!getActiveSession()){
+  const fresh=makeTutorSession('')
+  chatSessions.unshift(fresh);activeSessionId=fresh.id
+ }
+ const curr=getActiveSession()
+ chatTurns=curr?curr.turns:[]
+ saveTutorStore()
+ return curr
+}
 function closeTutor(){
- chatEpoch++;askPending=false;lastAsked=''
+ chatEpoch++;askPending=false;chatAbortUser=false
+ if(chatAbortCtrl){try{chatAbortCtrl.abort()}catch{};chatAbortCtrl=null}
  if(releaseAvatar){releaseAvatar();releaseAvatar=null}
  stopSpeech()
 }
 function clearTutorSession(){
  closeTutor()
- chatTurns=[];chatKey='';autoRead=false
+ chatSessions=[];activeSessionId=null;chatTurns=[];lastAsked='';autoRead=false;chatDrawerOpen=false;chatPinBottom=true;chatFolded=false
+ codeCopyBuf=[];codeCopySeq=0
  try{for(const k of Object.keys(sessionStorage))if(k.startsWith('zh-tutor:'))sessionStorage.removeItem(k)}catch{}
 }
-function resetTutor(){
- if(!confirm('清空当前知识点的聊天记录并重新开始？'))return
- try{sessionStorage.removeItem(chatKey)}catch{}
- assistantPage()
+function openTutorForTopic(i){
+ if(groups[i])focusTopic=i
+ const tag=groups[focusTopic]?.tag||''
+ ensureActiveSession(tag)
+ chatDrawerOpen=false
+ assistantPage(false)
+}
+function newTutorSession(){
+ closeTutor()
+ const loaded=loadTutorStore()
+ chatSessions=loaded.sessions
+ const fresh=makeTutorSession('')
+ chatSessions.unshift(fresh)
+ activeSessionId=fresh.id
+ chatTurns=[]
+ chatDrawerOpen=false
+ lastAsked=''
+ saveTutorStore()
+ assistantPage(false)
+}
+function switchTutorSession(id){
+ if(id===activeSessionId){toggleTutorDrawer(false);return}
+ closeTutor()
+ activeSessionId=id
+ const curr=getActiveSession()
+ chatTurns=curr?curr.turns:[]
+ chatDrawerOpen=false
+ lastAsked=''
+ saveTutorStore()
+ assistantPage(false)
+}
+function renameTutorSession(id){
+ const s=chatSessions.find(item=>item.id===id)
+ if(!s)return
+ const next=prompt('输入新的会话名称',s.title)
+ if(next===null)return
+ const cleaned=next.trim().slice(0,30)
+ if(!cleaned)return toast('会话名称不能为空')
+ s.title=cleaned;s.updatedAt=Date.now()
+ saveTutorStore()
+ renderTutorSidebar()
+ const titleEl=$('chatSessionTitle')
+ if(titleEl&&s.id===activeSessionId)titleEl.textContent=s.title
+}
+function deleteTutorSession(id){
+ const s=chatSessions.find(item=>item.id===id)
+ if(!s)return
+ if(!confirm('删除会话「'+s.title+'」？删除后无法恢复。'))return
+ closeTutor()
+ chatSessions=chatSessions.filter(item=>item.id!==id)
+ if(activeSessionId===id){
+  if(!chatSessions.length)chatSessions.push(makeTutorSession(''))
+  activeSessionId=chatSessions[0].id
+  chatTurns=chatSessions[0].turns
+ }
+ saveTutorStore()
+ assistantPage(false)
+}
+function unlinkTutorTopic(){
+ const s=getActiveSession()
+ if(!s)return
+ s.tag='';s.updatedAt=Date.now()
+ saveTutorStore()
+ assistantPage(false)
+}
+function attachTutorTopic(idxStr){
+ if(idxStr===''||idxStr===null)return
+ const idx=+idxStr,g=groups[idx]
+ if(!g)return
+ focusTopic=idx
+ const s=getActiveSession()
+ if(!s)return
+ s.tag=g.tag;s.updatedAt=Date.now()
+ saveTutorStore()
+ assistantPage(false)
+}
+function toggleTutorDrawer(force){
+ chatDrawerOpen=typeof force==='boolean'?force:!chatDrawerOpen
+ const shell=$('tutorShell')
+ if(shell)shell.classList.toggle('drawer-open',chatDrawerOpen)
+}
+
+// 安全 Markdown 渲染：先提取代码块并转义 HTML，绝不执行模型返回中的任何标签或脚本
+function formatInlineMd(escaped){
+ const inlineCodes=[]
+ let out=escaped.replace(/`([^`\n]+)`/g,(_,c)=>{
+  const idx=inlineCodes.length
+  inlineCodes.push('<code>'+c+'</code>')
+  return '\u0000IC'+idx+'\u0000'
+ })
+ out=out.replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
+ out=out.replace(/\u0000IC(\d+)\u0000/g,(_,i)=>inlineCodes[+i]||'')
+ return out
+}
+function renderMarkdown(raw){
+ const src=String(raw??'').replace(/\r\n/g,'\n')
+ const blocks=[]
+ const withPlaceholders=src.replace(/```([a-zA-Z0-9_+#.\-]*)\n?([\s\S]*?)```/g,(_,lang,code)=>{
+  const clean=code.replace(/\n$/,'')
+  const cid=++codeCopySeq
+  codeCopyBuf[cid]=clean
+  const idx=blocks.length
+  blocks.push(`<div class="code-block"><div class="code-head"><span>${esc(lang||'代码')}</span><button type="button" class="code-copy-btn" onclick="copyCodeBlock(${cid},this)">复制代码</button></div><pre><code>${esc(clean)}</code></pre></div>`)
+  return '\n\u0000CB'+idx+'\u0000\n'
+ })
+ const lines=esc(withPlaceholders).split('\n')
+ const out=[]
+ let listType=null,para=[]
+ const flushPara=()=>{if(para.length){out.push('<p>'+para.map(formatInlineMd).join('<br>')+'</p>');para=[]}}
+ const closeList=()=>{if(listType){out.push('</'+listType+'>');listType=null}}
+ for(const line of lines){
+  const cb=line.match(/^\u0000CB(\d+)\u0000$/)
+  if(cb){flushPara();closeList();out.push(blocks[+cb[1]]||'');continue}
+  if(!line.trim()){flushPara();closeList();continue}
+  const h=line.match(/^#{1,3}\s+(.*)$/)
+  if(h){flushPara();closeList();out.push('<h4>'+formatInlineMd(h[1])+'</h4>');continue}
+  const ul=line.match(/^\s*[-*•]\s+(.*)$/)
+  if(ul){flushPara();if(listType!=='ul'){closeList();listType='ul';out.push('<ul>')}out.push('<li>'+formatInlineMd(ul[1])+'</li>');continue}
+  const ol=line.match(/^\s*\d+[.)、]\s+(.*)$/)
+  if(ol){flushPara();if(listType!=='ol'){closeList();listType='ol';out.push('<ol>')}out.push('<li>'+formatInlineMd(ol[1])+'</li>');continue}
+  closeList();para.push(line)
+ }
+ flushPara();closeList()
+ return out.join('')
+}
+async function copyTextSafe(text,el,doneLabel='已复制'){
+ try{
+  if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(text)}
+  else{
+   const node=document.createElement('textarea');node.value=text;root.append(node);node.select()
+   document.execCommand('copy');node.remove()
+  }
+  toast(doneLabel)
+  if(el){const old=el.textContent;el.textContent=doneLabel;setTimeout(()=>{if(el.isConnected)el.textContent=old},1200)}
+ }catch{toast('复制失败，请长按手动复制')}
+}
+function copyCodeBlock(cid,el){
+ const code=codeCopyBuf[cid]
+ if(code!==undefined)copyTextSafe(code,el,'已复制代码')
+}
+function copyTutorTurn(idx,el){
+ const pair=chatTurns[idx]
+ if(pair)copyTextSafe(pair[1],el,'已复制')
+}
+function speakTutorTurn(idx){
+ const pair=chatTurns[idx]
+ if(pair)speak(pair[1])
+}
+function regenerateTutor(){
+ if(askPending)return
+ const s=getActiveSession()
+ if(!s||!s.turns.length)return
+ const [lastQ]=s.turns.pop()
+ chatTurns=s.turns
+ s.updatedAt=Date.now()
+ saveTutorStore()
+ tutorHistory()
+ const box=$('response'),qNow=$('questionNow'),tools=$('responseTools')
+ if(box){box.className='';box.innerHTML=''}
+ if(qNow)qNow.hidden=true
+ if(tools)tools.innerHTML=''
+ ask($('askBtn'),undefined,lastQ)
+}
+function stopTutorRequest(){
+ if(!askPending)return
+ chatAbortUser=true
+ try{chatAbortCtrl?.abort()}catch{}
+}
+function autoSizePrompt(el){
+ if(!el)return
+ el.style.height='auto'
+ el.style.height=Math.min(120,Math.max(44,el.scrollHeight))+'px'
+}
+function onChatScroll(){
+ const area=$('conversation'),jump=$('jumpBottomBtn')
+ if(!area)return
+ const dist=area.scrollHeight-area.scrollTop-area.clientHeight
+ chatPinBottom=dist<=48
+ if(jump)jump.hidden=chatPinBottom
+}
+function jumpToLatest(){
+ chatPinBottom=true
+ scrollChat(true)
+ const jump=$('jumpBottomBtn')
+ if(jump)jump.hidden=true
+}
+function scrollChat(force=false){
+ const area=$('conversation')
+ if(!area)return
+ if(force||chatPinBottom){
+  area.scrollTop=area.scrollHeight
+  const jump=$('jumpBottomBtn')
+  if(jump)jump.hidden=true
+ }
 }
 async function showTutor(host){
  if(!host?.isConnected)return
@@ -1012,94 +1268,149 @@ async function showTutor(host){
   host.textContent='当前设备无法使用 3D，可继续文字对话。'
  }
 }
+function renderMsgTools(idx,isLatest){
+ return `<div class="msg-tools"><button type="button" class="msg-tool-btn" onclick="copyTutorTurn(${idx},this)">复制</button><button type="button" class="msg-tool-btn" onclick="speakTutorTurn(${idx})">朗读</button>${isLatest?'<button type="button" class="msg-tool-btn" onclick="regenerateTutor()">重新生成</button>':''}</div>`
+}
 function tutorHistory(){
  const log=$('turns')
  if(!log)return
- log.innerHTML=chatTurns.map(([q,a])=>`<div class="bubble student-msg">${esc(q)}</div><div class="bubble tutor-msg">${esc(a)}</div>`).join('')
+ log.innerHTML=chatTurns.map(([q,a],i)=>{
+  const isLatest=i===chatTurns.length-1&&!askPending
+  return `<div class="msg-row user"><div class="bubble student-msg">${esc(q)}</div></div><div class="msg-row assistant"><div class="bubble tutor-msg md-body">${renderMarkdown(a)}</div>${renderMsgTools(i,isLatest)}</div>`
+ }).join('')
 }
-function scrollChat(){
- const area=$('conversation')
- if(area)area.scrollTop=area.scrollHeight
+function renderTutorSidebar(){
+ const list=$('sessionList')
+ if(!list)return
+ list.innerHTML=chatSessions.map((s,i)=>`<div class="session-item${s.id===activeSessionId?' active':''}">
+  <button type="button" class="grow" style="background:none;border:0;text-align:left;padding:0;color:inherit;min-width:0" onclick="switchTutorSession(chatSessions[${i}]?.id)">
+   <div class="session-title">${esc(s.title)}</div>
+   <div class="session-meta">${s.turns.length} 轮${s.tag?' · '+esc(s.tag):''}</div>
+  </button>
+  <div class="session-actions">
+   <button type="button" class="session-btn" aria-label="重命名会话" title="重命名" onclick="renameTutorSession(chatSessions[${i}]?.id)">✎</button>
+   <button type="button" class="session-btn" aria-label="删除会话" title="删除" onclick="deleteTutorSession(chatSessions[${i}]?.id)">×</button>
+  </div>
+ </div>`).join('')
 }
 function togglePortrait(el){
- const folded=el.closest('.tutor-layout').classList.toggle('folded')
- el.textContent=folded?'展开形象':'收起形象'
- el.setAttribute('aria-expanded',String(!folded))
+ chatFolded=!chatFolded
+ const strip=$('mentorStrip')
+ if(strip)strip.classList.toggle('folded',chatFolded)
+ if(el){el.textContent=chatFolded?'展开形象':'收起形象';el.setAttribute('aria-expanded',String(!chatFolded))}
+ if(!chatFolded&&$('actor')&&!releaseAvatar&&!$('actor').querySelector('video'))showTutor($('actor'))
  scrollChat()
 }
-function assistantPage(){
+function assistantPage(reloadStore=true){
  clearExamTimers()
  closeTutor()
  if(studyError)return frame(`<div class="narrow stack"><h1>学衡</h1>${statusCard('error','学习上下文加载失败',studyError,btn('重试','retryLoadStudy(2)','primary'))}</div>`,2)
- const tag=groups[focusTopic]?.tag||''
- chatKey='zh-tutor:'+JSON.stringify([S.demo,S.user,tag])
- try{
-  const data=JSON.parse(sessionStorage.getItem(chatKey)||'[]')
-  chatTurns=data.filter(p=>Array.isArray(p)&&p.length===2&&p.every(v=>typeof v==='string')).slice(-24)
- }catch{chatTurns=[]}
+ const s=reloadStore?ensureActiveSession(null):(getActiveSession()||ensureActiveSession(null))
+ const tag=s?.tag||''
+ const topicIdx=tag?groups.findIndex(g=>g.tag===tag):-1
  const mode=S.models.avatar?'数字人接口':S.models.chat?'AI 辅导':'本地复习'
- const welcome=S.models.avatar||S.models.chat?'可以直接问我，也可以接着追问。问题、当前知识点资料和最近六轮对话会发给已配置的文本服务。':'本地复习支持错因回顾、复习计划和练习提示。自由对话需配置文本模型。'
- frame(`<div class="tutor-layout">
-  <section class="mentor">
-   <div class="portrait">
-    <div class="mentor-name"><h1>学衡</h1><small>${mode}</small></div>
-    <div id="actor"><span class="spinner"></span></div>
-    <small class="drag-hint">轻点打招呼 · 拖动转头</small>
+ const welcome=S.models.avatar||S.models.chat?'可以直接问我，也可以接着追问。问题、关联错题与最近六轮对话会发给已配置的服务。':'本地复习支持错因回顾、复习计划和练习提示。自由对话需配置文本模型。'
+ const starterItems=[
+  ['分析这道错题',tag?'请帮我分析「'+tag+'」的错因和解题思路':'帮我分析最近一道错题的解题思路'],
+  ['换一种解释',tag?'请用更通俗的例子重新解释「'+tag+'」':'请换一种更通俗的方式解释当前概念'],
+  ['出一道变式题',tag?'请围绕「'+tag+'」出一道变式选择题考考我':'请围绕重点概念出一道变式练习题']
+ ]
+ codeCopyBuf=[];codeCopySeq=0;chatPinBottom=true;starterPrompts=starterItems.map(([,msg])=>msg)
+ frame(`<div id="tutorShell" class="tutor-shell${chatDrawerOpen?' drawer-open':''}">
+  <div class="chat-drawer-backdrop" onclick="toggleTutorDrawer(false)" aria-hidden="true"></div>
+  <aside class="chat-sidebar" aria-label="对话会话列表">
+   <div class="chat-sidebar-head"><b>对话历史</b><button type="button" class="primary" onclick="newTutorSession()">＋ 新对话</button></div>
+   <div id="sessionList" class="session-list"></div>
+  </aside>
+  <section class="chat-main">
+   <header class="chat-topbar">
+    <div class="chat-topbar-left">
+     <button type="button" class="link" aria-label="展开会话列表" onclick="toggleTutorDrawer()">☰ 会话</button>
+     <b id="chatSessionTitle">${esc(s?.title||'新对话')}</b>
+     ${tag?`<span class="topic-tag-chip" title="${esc(tag)}"><span>${esc(tag)}</span><button type="button" class="topic-tag-remove" aria-label="移除关联错题" onclick="unlinkTutorTopic()">×</button></span>`:(groups.length?`<select id="topicPick" class="topic-attach-select" aria-label="关联错题知识点" onchange="attachTutorTopic(this.value)"><option value="">+ 关联错题</option>${groups.map((g,i)=>`<option value="${i}">${esc(g.tag)}</option>`).join('')}</select>`:'')}
+    </div>
+    <div class="chat-topbar-right">
+     ${topicIdx>=0?btn('重做错题','retry('+topicIdx+')','link')+btn('看讲义','detail('+topicIdx+')','link'):''}
+     <button type="button" class="link fold-portrait" aria-expanded="${String(!chatFolded)}" onclick="togglePortrait(this)">${chatFolded?'展开形象':'收起形象'}</button>
+    </div>
+   </header>
+   <div id="mentorStrip" class="mentor-strip${chatFolded?' folded':''}">
+    <div class="mentor-portrait"><div id="actor"><span class="spinner"></span></div></div>
+    <div class="mentor-meta"><strong>学衡 · ${esc(mode)}</strong><small>轻点打招呼 · 拖动转头</small></div>
    </div>
-   <div class="mentor-controls">
-    ${groups.length?`<label>当前知识点<select id="topicPick" onchange="focusTopic=+this.value;assistantPage()">${groups.map((g,i)=>`<option value="${i}" ${i==focusTopic?'selected':''}>${esc(g.tag)}</option>`).join('')}</select></label>`:'<strong>学习助手</strong>'}
-    <div class="row wrap">${tag?btn('重做错题','retry('+focusTopic+')','link')+btn('看讲义','detail('+focusTopic+')','link'):btn('去考试大厅','go(0)','link')}</div>
-   </div>
-  </section>
-  <section class="dialogue">
-   <div class="between chat-heading"><strong>辅导对话</strong><div><button class="link fold-portrait" aria-expanded="true" onclick="togglePortrait(this)">收起形象</button><button class="link" onclick="resetTutor()">＋ 新对话</button></div></div>
-   <div id="conversation" role="log" aria-label="辅导对话">
-    <small class="chat-info">${welcome}</small>
-    ${chatTurns.length?'':`<div id="welcomeChat" class="welcome-chat"><b>${tag?'一起复习「'+esc(tag)+'」':'今天想学什么？'}</b><p>${tag?'从这道题开始，先说说你的思路。':'可以问一个概念，也可以让我一步一步讲解。'}</p>${tag?`<div class="focus-question">${esc(groups[focusTopic].items[0].q.title)}</div>`:''}</div>`}
-    <div id="turns"></div>
-    <div id="questionNow" class="bubble student-msg" hidden></div>
-    <div id="response" aria-live="polite"></div>
+   <div class="chat-scroll-wrap">
+    <div id="conversation" role="log" aria-label="辅导对话" onscroll="onChatScroll()">
+     <small class="chat-info">${welcome}</small>
+     ${chatTurns.length?'':`<div id="welcomeChat" class="welcome-chat"><b>${tag?'一起复习「'+esc(tag)+'」':'今天想学什么？'}</b><p>${tag?'已关联本知识点错题，随时可以移除标签自由提问。':'可以问一个概念，也可以让我一步一步讲解。'}</p><div class="starter-grid">${starterItems.map(([label],idx)=>`<button type="button" class="starter-card" onclick="askStarter(${idx})"><b>${esc(label)}</b><small>${esc(tag?'结合当前错题':'自由提问')}</small></button>`).join('')}</div></div>`}
+     <div id="turns"></div>
+     <div id="questionNow" class="bubble student-msg" hidden></div>
+     <div id="response" aria-live="polite"></div>
+     <div id="responseTools" class="msg-tools"></div>
+    </div>
+    <button type="button" id="jumpBottomBtn" class="chat-jump-btn" hidden onclick="jumpToLatest()">↓ 回到最新</button>
    </div>
    <div class="composer">
     <div id="askChips" class="row wrap">${['讲讲错因','复习计划','给我练习'].map((v,i)=>btn(v,'ask(this,'+i+')','chip')).join('')}</div>
-    <div class="row input-line"><textarea rows="1" aria-label="向学衡提问" id="prompt" maxlength="500" placeholder="问学衡，或继续追问…" onkeydown="if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();ask($('askBtn'))}"></textarea><button id="askBtn" onclick="ask(this)" class="primary">发送</button></div>
-    <div class="row speech-tools"><button id="speakBtn" type="button" class="link" onclick="speak()">朗读 / 停止</button><label><input type="checkbox" ${autoRead?'checked':''} onchange="autoRead=this.checked">自动朗读</label></div>
-    <span id="speechStatus" class="speech-status" role="status"></span>
+    <div class="composer-box">
+     <textarea rows="1" aria-label="向学衡提问" id="prompt" maxlength="500" placeholder="问学衡，或继续追问…" oninput="autoSizePrompt(this)" onkeydown="if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();ask($('askBtn'))}"></textarea>
+     <div class="composer-actions">
+      <button id="stopBtn" type="button" class="stop-btn" hidden onclick="stopTutorRequest()">停止生成</button>
+      <button id="askBtn" onclick="ask(this)" class="primary">发送</button>
+     </div>
+    </div>
+    <div class="row speech-tools"><button id="speakBtn" type="button" class="link" onclick="speak()">朗读 / 停止</button><label><input type="checkbox" ${autoRead?'checked':''} onchange="autoRead=this.checked">自动朗读</label><span id="speechStatus" class="speech-status" role="status"></span></div>
    </div>
   </section></div>`,2)
- tutorHistory();scrollChat();showTutor($('actor'))
+ renderTutorSidebar();tutorHistory();scrollChat(true);showTutor($('actor'))
 }
+function askStarter(idx){const msg=starterPrompts[idx];if(msg)ask($('askBtn'),undefined,msg)}
 function retryLastAsk(){
  if(lastAsked)ask($('askBtn'),undefined,lastAsked)
 }
 async function ask(el,i,overrideMsg){
  if(askPending)return
+ const s=getActiveSession()||ensureActiveSession(null)
  const message=overrideMsg!==undefined?overrideMsg:(i===undefined?($('prompt')?.value.trim()||''):['请讲讲错因','制定复习计划','给我练习'][i])
  if(!message)return toast('请输入问题')
- const box=$('response'),actor=$('actor'),epoch=chatEpoch
+ const box=$('response'),actor=$('actor'),qNow=$('questionNow'),tools=$('responseTools'),stopBtn=$('stopBtn'),epoch=chatEpoch
  if(!box)return
  stopSpeech();setSpeechUI(false,'')
- askPending=true;lastAsked=message
- actor.classList.add('actor-thinking')
+ askPending=true;chatAbortUser=false;lastAsked=message
+ const myCtrl=typeof AbortController==='function'?new AbortController():null
+ chatAbortCtrl=myCtrl
+ if(actor)actor.classList.add('actor-thinking')
  setAskDisabled(true)
+ if(stopBtn)stopBtn.hidden=false
+ if(tools)tools.innerHTML=''
  $('welcomeChat')?.remove()
  tutorHistory()
- $('questionNow').textContent=message;$('questionNow').hidden=false
+ if(qNow){qNow.textContent=message;qNow.hidden=false}
  box.className=''
- box.innerHTML=statusCard('loading','学衡正在思考…','正在结合当前知识点整理回答。')
+ box.innerHTML=statusCard('loading','学衡正在思考…','正在结合上下文整理回答。')
  scrollChat()
  let read=false
  try{
   const history=chatTurns.slice(-6).map(([q,a])=>[q,a.slice(0,2000)])
-  const r=await api('tutor',{tag:groups[focusTopic]?.tag||'',message,history})
+  const r=await api('tutor',{tag:s.tag||'',message,history},myCtrl?{signal:myCtrl.signal}:{})
   if(!box.isConnected||epoch!==chatEpoch)return
   if(!r.text?.trim())throw Error('暂未收到回答，请重试')
-  box.className='bubble tutor-msg';box.textContent=r.text
-  chatTurns.push([message,r.text]);chatTurns=chatTurns.slice(-24)
-  try{sessionStorage.setItem(chatKey,JSON.stringify(chatTurns))}catch{}
-  if(i===undefined&&$('prompt').value.trim()===message)$('prompt').value=''
+  box.className='bubble tutor-msg md-body'
+  box.innerHTML=renderMarkdown(r.text)
+  const turnIdx=s.turns.length
+  s.turns.push([message,r.text])
+  if(s.turns.length>TUTOR_MAX_TURNS)s.turns=s.turns.slice(-TUTOR_MAX_TURNS)
+  if(s.title==='新对话')s.title=message.slice(0,18)
+  s.updatedAt=Date.now()
+  chatTurns=s.turns
+  saveTutorStore()
+  renderTutorSidebar()
+  const titleEl=$('chatSessionTitle')
+  if(titleEl)titleEl.textContent=s.title
+  if(tools)tools.innerHTML=renderMsgTools(Math.min(turnIdx,chatTurns.length-1),true)
+  const promptEl=$('prompt')
+  if(i===undefined&&overrideMsg===undefined&&promptEl&&promptEl.value.trim()===message){promptEl.value='';autoSizePrompt(promptEl)}
   read=autoRead&&!r.video
-  if(r.video&&isSafeHttps(r.video)){
+  if(r.video&&isSafeHttps(r.video)&&actor){
    const video=document.createElement('video')
    video.playsInline=true;video.src=r.video;video.controls=true
    video.onerror=()=>{
@@ -1113,26 +1424,38 @@ async function ask(el,i,overrideMsg){
   }
  }catch(e){
   if(!box.isConnected||epoch!==chatEpoch)return
+  if(chatAbortUser||e?.aborted||e?.code==='ABORTED'){
+   box.className=''
+   box.innerHTML=statusCard('empty','已停止生成','你可以继续修改问题后重新发送。')
+   const promptEl=$('prompt')
+   if(promptEl&&!promptEl.value.trim()){promptEl.value=message;autoSizePrompt(promptEl)}
+   return
+  }
+  box.className=''
   box.innerHTML=statusCard('error','提问失败',e.message||'服务暂时不可用，请重试。',btn('重试','retryLastAsk()','primary'))
  }finally{
-  if(epoch===chatEpoch&&box.isConnected){
-   askPending=false;actor.classList.remove('actor-thinking')
+  if(chatAbortCtrl===myCtrl)chatAbortCtrl=null
+  if(epoch===chatEpoch){
+   if(stopBtn)stopBtn.hidden=true
+   askPending=false;chatAbortUser=false
+   if(actor)actor.classList.remove('actor-thinking')
    setAskDisabled(false);scrollChat()
    if(read)speak()
   }
  }
 }
-function speak(){
+function speak(textOverride){
  if(askPending)return toast('请等待学衡回复完成后再朗读')
  if(!('speechSynthesis'in window)||!window.speechSynthesis){
   setSpeechUI(false,'当前浏览器不支持语音朗读，请直接阅读文字回复。')
   return toast('此浏览器不支持语音朗读')
  }
- if(speechSynthesis.speaking||speechSynthesis.pending){
+ if(textOverride===undefined&&(speechSynthesis.speaking||speechSynthesis.pending)){
   stopSpeech()
   return setSpeechUI(false,'已停止朗读')
  }
- const text=(chatTurns.at(-1)?.[1]||'').trim()
+ stopSpeech()
+ const text=(typeof textOverride==='string'?textOverride:(chatTurns.at(-1)?.[1]||'')).trim()
  if(!text)return toast('暂无可朗读内容')
  try{
   const line=new SpeechSynthesisUtterance(text)
@@ -1158,3 +1481,7 @@ document.addEventListener('visibilitychange',()=>{
  if(document.visibilityState==='visible')pollExamState(false)
 })
 window.addEventListener('focus',()=>{pollExamState(false)})
+// 移动端软键盘弹出/收起时保持消息区底端与输入框可见
+window.visualViewport?.addEventListener('resize',()=>{
+ if($('conversation')?.isConnected&&chatPinBottom)scrollChat(true)
+})

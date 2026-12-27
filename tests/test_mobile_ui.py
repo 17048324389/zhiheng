@@ -1610,6 +1610,298 @@ def main():
             r3_page.unroute("**/state", mock_r3_state_vid)
             r3_page.close()
 
+            # 12. Round 4 (`feat/yang-ui-v3`): /mentor.html、首页重构、学衡多会话聊天/Markdown/Abort/重生成/滚底/跨账号隔离、媒体截图与录屏
+            # 12a) /mentor.html 独立 3D 动作预览页
+            mentor_page = context.new_page()
+            mentor_page.set_default_timeout(5000)
+            mentor_page.on("pageerror", lambda e: errors.append(f"mentor pageerror: {e}"))
+            mentor_page.goto(f"{URL}/mentor.html")
+            mentor_page.wait_for_selector("#actor")
+            mentor_page.wait_for_timeout(500)
+            mentor_btns = mentor_page.locator("nav button")
+            assert mentor_btns.count() == 4, f"/mentor.html 应有 4 个动作按钮，实际: {mentor_btns.count()}"
+            for idx_b in range(4):
+                mentor_btns.nth(idx_b).click()
+                mentor_page.wait_for_timeout(120)
+                assert mentor_btns.nth(idx_b).get_attribute("aria-pressed") == "true", f"/mentor.html 按钮 {idx_b} 未切换 aria-pressed"
+            mentor_btns.nth(0).click()
+            mentor_page.wait_for_timeout(180)
+            check_viewports(mentor_page, "mentor-preview", [(360, 800), (390, 844), (430, 932), (1280, 800)])
+            mentor_page.set_viewport_size({"width": 390, "height": 844})
+            mentor_page.wait_for_timeout(200)
+            save_shot(mentor_page, "v3-mentor-preview.png")
+            mentor_page.close()
+
+            # 12b) 考试大厅首页重构（首屏 .hero-focus、唯一主按钮、草稿继续作答徽章、.recent-card 快捷复盘）
+            hall_page = context.new_page()
+            hall_page.set_default_timeout(5000)
+            hall_page.on("pageerror", lambda e: errors.append(f"hall pageerror: {e}"))
+            hall_page.on("dialog", lambda d: d.accept())
+            hall_page.goto(URL)
+            hall_page.wait_for_selector(".hero.hero-focus")
+            check_viewports(hall_page, "v3-hall", [(360, 800), (390, 844), (430, 932), (667, 375), (844, 390), (1280, 800)])
+            check_zoom_130(hall_page, "v3-hall")
+            assert hall_page.locator(".hero-focus .hero-cta").count() == 1, "首页 .hero-focus 应突出显示唯一主按钮"
+            assert hall_page.locator(".recent-card").count() == 1, "已有已交卷记录时首页应显示 .recent-card 最近成绩快捷复盘"
+            assert "复盘错题" in hall_page.locator(".recent-card").inner_text() and "问学衡" in hall_page.locator(".recent-card").inner_text(), (
+                "最近成绩快捷卡缺少复盘错题/问学衡入口"
+            )
+            hall_page.set_viewport_size({"width": 390, "height": 844})
+            hall_page.wait_for_timeout(200)
+            save_shot(hall_page, "v3-mobile-hall-390.png")
+            hall_page.set_viewport_size({"width": 1280, "height": 800})
+            hall_page.wait_for_timeout(200)
+            save_shot(hall_page, "v3-desktop-hall-1280.png")
+
+            # 验证存在本地草稿时，首页自动提示“继续作答”与草稿徽章
+            hall_page.set_viewport_size({"width": 390, "height": 844})
+            hall_page.evaluate(
+                """() => {
+                    const p = S.papers.find(x => !x.result && x.active && x.start <= now());
+                    if (p) localStorage.setItem(`exam-${S.demo}-${S.user}-${p.id}-["draft-check"]`, JSON.stringify([0, null, null]));
+                }"""
+            )
+            click_text(hall_page, "刷新")
+            hall_page.wait_for_selector(".hero.hero-focus")
+            hall_txt = hall_page.locator(".hero.hero-focus").inner_text()
+            assert "继续作答" in hall_txt, f"存在本地草稿时首页主按钮应提示继续作答: {hall_txt!r}"
+
+            # 12c) 学衡多轮对话：真实演示服务验收路径（先清空本机旧会话以校验空白页 starter cards）
+            hall_page.evaluate("Object.keys(localStorage).filter(k => k.startsWith('zh-chat-sessions-v1:')).forEach(k => localStorage.removeItem(k))")
+            click_text(hall_page, "学衡")
+            hall_page.wait_for_selector("#tutorShell")
+            # 空白页展示 3 张 starter cards
+            starter_txts = hall_page.locator(".starter-card").all_inner_texts()
+            joined_starters = " ".join(starter_txts)
+            for s_label in ["分析这道错题", "换一种解释", "出一道变式题"]:
+                assert s_label in joined_starters, f"学衡空白页缺少启动卡片 {s_label!r}: {starter_txts!r}"
+
+            check_viewports(hall_page, "v3-chat", [(360, 800), (390, 844), (430, 932), (667, 375), (844, 390), (1280, 800)])
+            check_zoom_130(hall_page, "v3-chat")
+
+            # 验收：关联 Intent 聊天 -> 你是谁 -> 海水为什么是咸的（不强行讲上一道题）
+            hall_page.set_viewport_size({"width": 390, "height": 844})
+            if hall_page.locator("#topicPick").count():
+                opts = hall_page.locator("#topicPick option").all_text_contents()
+                intent_idx = next((i - 1 for i, t in enumerate(opts) if i > 0 and "Intent" in t), -1)
+                if intent_idx >= 0:
+                    hall_page.locator("#topicPick").select_option(str(intent_idx))
+                    hall_page.wait_for_timeout(150)
+
+            def ask_real(msg):
+                hall_page.locator("#prompt").fill(msg)
+                hall_page.locator("#askBtn").click()
+                hall_page.wait_for_selector("#response.tutor-msg")
+                hall_page.wait_for_timeout(120)
+                return hall_page.locator("#response").inner_text()
+
+            ask_real("Intent 传参怎么用？")
+            who_ans = ask_real("你是谁")
+            assert "学衡" in who_ans, f"「你是谁」应介绍学衡: {who_ans!r}"
+            sea_ans = ask_real("海水为什么是咸的")
+            assert "Intent.putExtra" not in sea_ans and "这道错题" not in sea_ans, (
+                f"自由提问「海水为什么是咸的」不应强行套用上一道错题: {sea_ans!r}"
+            )
+
+            # 从错题详情点击“问学衡”进入并连续追问
+            click_text(hall_page, "学习空间")
+            hall_page.locator(".topicCard").first.click()
+            hall_page.wait_for_selector("text=复习讲义")
+            click_text(hall_page, "问学衡")
+            hall_page.wait_for_selector("#tutorShell")
+            wrong_ans = ask_real("我哪里选错了")
+            assert wrong_ans.strip(), "错题追问「我哪里选错了」应返回有效回复"
+            ex_ans = ask_real("换个例子呢")
+            assert ex_ans.strip(), "错题追问「换个例子呢」应返回有效回复"
+
+            # 12d) 多会话：新建独立会话、切换保留旧记录、重命名、删除、移除标签发 tag=""
+            dialog_mode = {"prompt_text": "我的定制会话"}
+            chat_page = context.new_page()
+            chat_page.set_default_timeout(5000)
+            chat_page.on("pageerror", lambda e: errors.append(f"chat pageerror: {e}"))
+            chat_page.on("dialog", lambda d: d.accept(dialog_mode["prompt_text"]) if d.type == "prompt" else d.accept())
+            chat_page.goto(URL)
+            chat_page.wait_for_selector(".hero")
+            click_text(chat_page, "学衡")
+            chat_page.wait_for_selector("#tutorShell")
+
+            # 创建独立新对话并验证切换会话保留旧记录
+            chat_page.set_viewport_size({"width": 1280, "height": 800})
+            chat_page.locator("#prompt").fill("会话A的问题")
+            chat_page.locator("#askBtn").click()
+            chat_page.wait_for_selector("#response.tutor-msg")
+            click_text(chat_page, "＋ 新对话")
+            chat_page.wait_for_timeout(150)
+            assert chat_page.locator(".session-item").count() >= 2, "新建独立会话后侧栏应至少有 2 个会话"
+            # 重命名当前会话
+            chat_page.locator(".session-item.active .session-btn[aria-label='重命名会话']").click()
+            chat_page.wait_for_timeout(100)
+            assert "我的定制会话" in chat_page.locator("#chatSessionTitle").inner_text(), "重命名会话未生效"
+            # 验证移动端抽屉打开/关闭与收起形象零横向溢出
+            chat_page.set_viewport_size({"width": 390, "height": 844})
+            chat_page.locator("button[aria-label='展开会话列表']").click()
+            chat_page.wait_for_timeout(120)
+            wait_overflow_free(chat_page, "v3-chat-drawer-open@390")
+            chat_page.locator(".chat-drawer-backdrop").click(position={"x": 360, "y": 400})
+            chat_page.wait_for_timeout(100)
+            click_text(chat_page, "收起形象")
+            chat_page.wait_for_timeout(100)
+            wait_overflow_free(chat_page, "v3-chat-folded@390")
+            click_text(chat_page, "展开形象")
+
+            # 安全 Markdown + 代码块 + 复制 + XSS 中和
+            md_calls = []
+            def mock_md_tutor(route):
+                md_calls.append(route.request.post_data_json)
+                route.fulfill(
+                    status=200,
+                    content_type="application/json; charset=utf-8",
+                    body=json.dumps({
+                        "text": (
+                            f"### 示例解析\n\n这是 **加粗重点** 与行内 `onCreate()`，以及攻击载荷：{XSS_PAYLOAD}\n\n"
+                            "```java\nIntent i = new Intent(this, PaperActivity.class);\n```\n"
+                        )
+                    }, ensure_ascii=False),
+                )
+            chat_page.route("**/tutor", mock_md_tutor)
+            # 先关联一个知识点，再点 × 移除标签确认后续请求发送 tag: ""
+            if chat_page.locator("#topicPick").count():
+                chat_page.locator("#topicPick").select_option("0")
+                chat_page.wait_for_timeout(100)
+                assert chat_page.locator(".topic-tag-chip").count() == 1, "选择知识点后应展示可移除标签"
+                chat_page.locator(".topic-tag-remove").click()
+                chat_page.wait_for_timeout(100)
+                assert chat_page.locator(".topic-tag-chip").count() == 0, "点击 × 后应移除关联错题标签"
+
+            chat_page.locator("#prompt").fill("给我看一段 Intent 代码")
+            chat_page.locator("#askBtn").click()
+            chat_page.wait_for_selector(".code-block")
+            assert md_calls[-1].get("tag") == "", f"移除关联错题标签后 /tutor 应发送 tag='': {md_calls[-1]}"
+            assert chat_page.locator(".code-copy-btn").count() >= 1, "代码块缺少复制按钮"
+            assert_no_xss(chat_page, "v3-markdown-xss")
+
+            # 截图：手机 & 桌面多会话聊天页（含 Markdown 代码块与会话侧栏）
+            chat_page.set_viewport_size({"width": 390, "height": 844})
+            chat_page.wait_for_timeout(200)
+            save_shot(chat_page, "v3-mobile-chat-390.png")
+            chat_page.set_viewport_size({"width": 1280, "height": 800})
+            chat_page.wait_for_timeout(200)
+            save_shot(chat_page, "v3-desktop-chat-1280.png")
+
+            # 重新生成：确认不会重复累加同一条历史问答
+            chat_page.locator("#responseTools").get_by_text("重新生成", exact=True).click()
+            chat_page.wait_for_timeout(180)
+            assert len(md_calls) == 2 and md_calls[1].get("message") == "给我看一段 Intent 代码", f"重新生成请求不符: {md_calls}"
+            assert len(md_calls[1].get("history", [])) == 0, f"重新生成不应重复携带上一轮自身记录: {md_calls[1]}"
+
+            # 上翻阅读 > 48px 显示“回到最新”，点击滚动到底部
+            chat_page.evaluate(
+                """() => {
+                    const c = document.getElementById('conversation');
+                    for (let i = 0; i < 12; i++) {
+                        const d = document.createElement('div');
+                        d.style.height = '80px';
+                        d.textContent = '历史行 ' + i;
+                        document.getElementById('turns').appendChild(d);
+                    }
+                    c.scrollTop = 0;
+                    onChatScroll();
+                }"""
+            )
+            chat_page.wait_for_selector("#jumpBottomBtn:not([hidden])")
+            chat_page.locator("#jumpBottomBtn").click()
+            chat_page.wait_for_timeout(120)
+            dist_bottom = chat_page.evaluate("() => { const c = document.getElementById('conversation'); return c.scrollHeight - c.scrollTop - c.clientHeight; }")
+            assert dist_bottom <= 10, f"点击回到最新后未滚至底部: dist={dist_bottom}"
+
+            # 停止生成（AbortController）：中断延迟请求且无旧回复覆盖
+            chat_page.unroute("**/tutor", mock_md_tutor)
+            chat_page.evaluate(
+                """() => {
+                    const origFetch = window.fetch.bind(window);
+                    window.__abortedTutor = false;
+                    window.fetch = async (url, init) => {
+                        if (String(url).endsWith('/tutor')) {
+                            return await new Promise((resolve, reject) => {
+                                const t = setTimeout(() => resolve(new Response(JSON.stringify({text: 'SHOULD_NOT_APPEAR'}), {status:200, headers:{'Content-Type':'application/json'}})), 800);
+                                init?.signal?.addEventListener('abort', () => {
+                                    clearTimeout(t);
+                                    window.__abortedTutor = true;
+                                    reject(new DOMException('Aborted', 'AbortError'));
+                                });
+                            });
+                        }
+                        return origFetch(url, init);
+                    };
+                    window.__restoreV3Fetch = () => { window.fetch = origFetch; };
+                }"""
+            )
+            chat_page.locator("#prompt").fill("将被中断的长请求")
+            chat_page.locator("#askBtn").click()
+            chat_page.wait_for_selector("#stopBtn:not([hidden])")
+            chat_page.locator("#stopBtn").click()
+            chat_page.wait_for_timeout(250)
+            assert chat_page.evaluate("() => window.__abortedTutor") is True, "点击停止生成应触发 AbortController.abort()"
+            chat_page.wait_for_timeout(750)
+            assert "SHOULD_NOT_APPEAR" not in chat_page.locator("#conversation").inner_text(), "已中止请求不应覆写消息区"
+            chat_page.evaluate("window.__restoreV3Fetch && window.__restoreV3Fetch()")
+
+            # 删除会话
+            before_del = chat_page.locator(".session-item").count()
+            chat_page.locator(".session-item.active .session-btn[aria-label='删除会话']").click()
+            chat_page.wait_for_timeout(120)
+            assert chat_page.locator(".session-item").count() == max(1, before_del - 1), "删除会话未生效"
+
+            # 退出登录后 clearTutorSession 清空内存会话
+            logout_demo(chat_page)
+            assert chat_page.evaluate("() => chatSessions.length") == 0, "退出登录应清空内存 chatSessions"
+            chat_page.close()
+            hall_page.close()
+
+            # 12e) 录制手机端“成绩复盘 -> 错题详情 -> 问学衡 -> 多轮追问 -> 移除标签/新建会话”短视频
+            vid_ctx = browser.new_context(
+                viewport={"width": 390, "height": 844},
+                record_video_dir=td,
+                record_video_size={"width": 390, "height": 844},
+            )
+            vid_ctx.route("**/*", guard_external)
+            vp = vid_ctx.new_page()
+            vp.set_default_timeout(5000)
+            vp.on("dialog", lambda d: d.accept())
+            vp.goto(URL)
+            login_demo(vp, "学生")
+            vp.wait_for_timeout(350)
+            click_text(vp, "成绩复盘")
+            vp.wait_for_selector("#graph .node")
+            vp.wait_for_timeout(450)
+            click_text(vp, "学习此知识点")
+            vp.wait_for_selector("text=复习讲义")
+            vp.wait_for_timeout(450)
+            click_text(vp, "问学衡")
+            vp.wait_for_selector("#tutorShell")
+            vp.wait_for_timeout(450)
+            vp.locator("#prompt").fill("我哪里选错了？")
+            vp.locator("#askBtn").click()
+            vp.wait_for_selector("#response.tutor-msg")
+            vp.wait_for_timeout(500)
+            vp.locator("#prompt").fill("换个例子再讲一遍")
+            vp.locator("#askBtn").click()
+            vp.wait_for_selector("#response.tutor-msg")
+            vp.wait_for_timeout(500)
+            if vp.locator(".topic-tag-remove").count():
+                vp.locator(".topic-tag-remove").click()
+                vp.wait_for_timeout(350)
+            vp.locator("button[aria-label='展开会话列表']").click()
+            vp.wait_for_timeout(350)
+            click_text(vp, "＋ 新对话")
+            vp.wait_for_timeout(450)
+            video_obj = vp.video
+            vp.close()
+            vid_ctx.close()
+            if video_obj:
+                v_dest = PREVIEW_DIR / "v3-review-to-chat.webm"
+                v_dest.write_bytes(pathlib.Path(video_obj.path()).read_bytes())
+
             assert not errors, f"检测到未捕获前端错误: {errors}"
             print("MOBILE UI PASS")
             browser.close()
