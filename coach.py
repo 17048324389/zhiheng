@@ -46,7 +46,7 @@ def study_tool(sql,user,pid,tag,message):
     if recent:pid,tag=None,''
     if re.search(r'第.{1,5}(题|道)',message) and not re.search('练习|重做',message):return None
     if re.search(r'组.{0,6}卷|出.{0,5}卷|重练|重做|生成.{0,6}试卷|来.{0,5}卷|再练|给我练习|我要练习|错题练习|练习卷|练习一下|刷题',message) or (
-        '错' in message and re.search('汇总|总结|整理|梳理|统计|哪些|多少|复盘|最近|本次|这套|这次',message)):
+        re.search('错题|错因|做错|答错|选错|我错|错了几|错在哪',message) and re.search('汇总|总结|整理|梳理|统计|哪些|多少|复盘|最近|本次|这套|这次',message)):
         title,items=scope(sql,user,pid,tag)
         result=dict(text=summary(title,items))
         if items:result['practice']=dict(paper=pid,tag=tag,count=min(30,len(items)))

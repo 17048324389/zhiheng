@@ -25,6 +25,7 @@ class_names=os.getenv('CLASS_NAMES','软件工程一班,软件工程二班' if D
 CLASSES=list(dict.fromkeys(s.strip() for s in class_names.split(',') if s.strip() and s.strip()!='待分班'))
 if DEMO and not CLASSES:CLASSES=['默认班']
 sessions={}
+gateway=None
 dump=lambda obj:json.dumps(obj,ensure_ascii=False)
 TEMPLATE=['知识点','题干','选项A','选项B','选项C','选项D','正确答案','解析']
 
@@ -313,6 +314,9 @@ class Handler(BaseHTTPRequestHandler):
             return dict(user=u)
         require(op!='set-password','密码已设置')
         student,teacher,admin=role=='student',role=='teacher',role=='admin'
+        if op=='link-tutor':
+            require(student and gateway is not None)
+            return gateway.link(u,d.get('code'))
         now=int(stamp)
         if timed:
             settled=exam.settle_due(db,now,percentage)
@@ -388,7 +392,6 @@ class Handler(BaseHTTPRequestHandler):
             return dict(qs=qs,title=title+' · 错题重练')
         if op in ('lesson','video','tutor','practice','record'):
             require(student)
-            groups=learning.mistakes(sql,u)
             tag=d.get('tag','')
             if op=='tutor':
                 msg=text_field(d,'message',500)
@@ -400,7 +403,9 @@ class Handler(BaseHTTPRequestHandler):
                 if pid is not None:
                     title,items=coach.scope(sql,u,pid)
                     ref=coach.explain(title,items,msg)
-                return learning.tutor(msg,groups,tag,d.get('history',[]),ref)
+                groups=learning.mistakes(sql,u) if tag and pid is None else {}
+                return learning.tutor(msg,groups,tag,d.get('history',[]),ref,user=u)
+            groups=learning.mistakes(sql,u)
             if op=='practice':
                 return dict(qs=learning.practice(groups,tag,bool(d.get('ai')),history(sql,u)))
             if op=='record':
@@ -444,7 +449,8 @@ class Handler(BaseHTTPRequestHandler):
                     count=len(json.loads(p['qs'])),result=dict(r) if r else None,
                     submitted=0 if student else sql('SELECT COUNT(*) FROM results WHERE paper=?',(p['id'],)).fetchone()[0]))
             state=dict(user=u,role=role,name=me['name'],grade=me['grade'],classes=CLASSES,papers=papers,demo=DEMO,now=now,
-                models=dict(**agents.ready(),avatar=bool(os.getenv('AVATAR_URL') and os.getenv('AVATAR_KEY'))),
+                models=dict(**agents.ready(),avatar=bool(os.getenv('AVATAR_URL') and os.getenv('AVATAR_KEY')),
+                            mobile=gateway is not None,online=bool(gateway and gateway.active(u))),
                 users=[dict(r) for r in sql('SELECT * FROM people ORDER BY rowid DESC')] if admin else [])
             if admin and not DEMO:
                 state['setup']=dict(mailConfigured=all(os.getenv(k,'').strip() for k in ('QQ_EMAIL','QQ_SMTP_CODE')),

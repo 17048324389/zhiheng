@@ -190,7 +190,7 @@ class TestReady(unittest.TestCase):
     def test_tutor_timeout(self):
         for env in (CHAT_ENV,dict(AVATAR_URL='https://example.org',AVATAR_KEY='test')):
             with patch.dict(os.environ,env,clear=True), patch('agents.remote',side_effect=TimeoutError) as api:
-                self.assertIn('本地复习',learning.tutor('讲解',{},'')['text'])
+                self.assertIn('暂时不可用',learning.tutor('特朗普是谁',{},'')['text'])
                 api.assert_called_once()
 
     def test_empty(self):
@@ -258,10 +258,24 @@ class TestPractice(unittest.TestCase):
 
 
 class TestTutor(unittest.TestCase):
-    def test_no_tag_hint(self):
+    def test_no_tag_greeting(self):
         with patch.dict(os.environ, EMPTY_ENV):
             out = learning.tutor('你好', {}, '')
-        self.assertIn('先去考试大厅', out['text'])
+        self.assertIn('你好', out['text'])
+
+    def test_general_question_without_model(self):
+        groups = make_groups()
+        with patch.dict(os.environ, EMPTY_ENV, clear=True):
+            for tag, ref in [('', ''), (next(iter(groups)), ''), ('', '整卷错题')]:
+                answer = learning.tutor('特朗普是谁', groups, tag, paper_ref=ref)['text']
+                self.assertIn('本地模式', answer)
+                self.assertNotRegex(answer, '错题|考试|复习|试卷')
+            self.assertEqual(learning.tutor('第1题为什么错', {}, '', paper_ref='试卷资料')['text'], '试卷资料')
+
+    def test_general_question_online(self):
+        with patch.dict(os.environ, CHAT_ENV, clear=True), patch('agents.remote', return_value=chat_resp('回答')) as send:
+            learning.tutor('特朗普是谁', {}, '', paper_ref='整卷错题')
+            self.assertEqual(send.call_args.args[2]['messages'][-1]['content'], '特朗普是谁')
 
     def test_local_practice_hint(self):
         groups = make_groups()

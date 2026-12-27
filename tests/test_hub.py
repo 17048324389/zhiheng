@@ -37,6 +37,11 @@ def main():
             assert '第' in p.inner_text('#response')
             assert post('tutor',paper=999999,message='错题总结').status==400
             click('.fold-portrait');assert not p.evaluate('speechSynthesis.speaking')
+            click('.topic-tag-remove')
+            for question in ('特朗普是谁','最近天气不错吧'):
+                send(question)
+                assert '本地模式' in p.inner_text('#response')
+                assert '错题' not in p.inner_text('#response')
             send('学衡 给我总结一下我最近的错题 重组一套卷子我要练习')
             assert p.evaluate('reads.length')==1
             shot('paper')

@@ -70,7 +70,9 @@ def practice(groups,tag,model,history):
 
 INTRO='我是学衡，知衡里的学习助手。我可以陪你分析错题、梳理知识点，也可以出一道练习题，帮你看看哪里还需要巩固。'
 
-def tutor(message,groups,tag,history=None,paper_ref=""):
+gateway=None
+
+def tutor(message,groups,tag,history=None,paper_ref="",user=None):
     # 只接受普通问答对。消息角色由服务器构造，不接受客户端指定角色。
     turns=[] if history is None else history
     require(isinstance(turns,list) and len(turns)<=6,'对话上下文过长，请开始新对话')
@@ -83,19 +85,30 @@ def tutor(message,groups,tag,history=None,paper_ref=""):
     if re.fullmatch(r'(?:你好|嗨|hello|hi)?(?:学衡)?(?:请问|请)?(?:你是谁|你是哪位|你叫什么(?:名字)?|介绍一下你自己|介绍下自己|自我介绍(?:一下)?|你能做什么|你有什么功能|whoareyou)(?:呀|啊|呢|吗)?',plain):
         return dict(text=INTRO)
     tag=tag if tag in groups and not paper_ref else ''
+    if paper_ref and not re.search(r'试卷|卷子|本卷|这套卷|这张卷|考试|第[一二三四五六七八九十百0-9]+(?:道|题)|错题|错因|哪几道|哪道题|我错|我选|选错|未作答|答案|得分|这[道个一]?题|本题|复习计划|^讲解(?:一下)?$',plain):
+        paper_ref=''
     use_lesson=bool(tag and (tag.lower() in plain or re.search(
-        r'错因|错题|我错|我选|选错|未作答|这[道个一]?题|这道|本题|当前知识点|复习计划|给我练习|讲解一下|^讲解$|我想练习|给我计划',plain)))
-    lesson=local_lesson(tag,groups[tag]) if tag else {}
+        r'错因|错题|我错|我选|选错|未作答|这[道个一]?题|本题|当前知识点|复习计划|给我练习|^讲解(?:一下)?$|我想练习|给我计划',plain)))
+    lesson=local_lesson(tag,groups[tag]) if use_lesson else {}
     context=dict(question=message,topic=tag if use_lesson else '',
                  reference=lesson.get('lecture','')[:1500] if use_lesson else '')
     if paper_ref:context['reference']=paper_ref
     # 网络故障时只使用本机材料，避免静默切换到另一条计费接口。
+    if gateway and gateway.active(user):
+        try:
+            return gateway.ask(user,context,turns)
+        except (OSError,ValueError):
+            if not paper_ref and not use_lesson:
+                return dict(text='在线问答暂时不可用，请检查网络或重新连接学衡。')
+            return dict(text='【在线服务暂不可用 · 本地复习】'+(paper_ref or lesson['lecture']))
     try:
         reply=remote_tutor(context,turns)
         if reply is not None:
             return reply
     except (OSError,ValueError,KeyError,TypeError,IndexError,AttributeError):
         fallback=dict(text=paper_ref) if paper_ref else local_tutor(message,groups,tag,lesson,use_lesson)
+        if not paper_ref and not use_lesson:
+            return dict(text='在线问答暂时不可用，请稍后重试。')
         fallback['text']='【在线服务暂不可用 · 本地复习】'+fallback['text']
         return fallback
     return dict(text=paper_ref) if paper_ref else local_tutor(message,groups,tag,lesson,use_lesson)
@@ -123,9 +136,12 @@ def remote_tutor(context,turns):
         return dict(text=agents.chat(prompt,turns,system=system))
 
 def local_tutor(message,groups,tag,lesson,use_lesson=True):
-    if tag and not use_lesson:return dict(text='当前只能查看本地资料。可以点「讲讲错因」，或在联网后继续提问。')
-    if groups and not tag:return dict(text='可以关联一道错题，或说“总结最近的错题”查看近期学习情况。')
-    if not tag:return dict(text='先去考试大厅完成一套试题吧。交卷后我会按你的错题整理复习重点。')
+    if not tag or not use_lesson:
+        if re.fullmatch(r'(?:你好|您好|嗨|hello|hi|在吗)[！!？?。]*',message,re.I):
+            return dict(text='你好，我是学衡！')
+        if not tag and re.search(r'错因|我的错题|这道题|复习计划',message):
+            return dict(text='请先选择要复习的知识点，或告诉我你想复习哪张试卷。')
+        return dict(text='当前是本地模式，无法回答这类问题。请使用已开启在线问答的校园版。')
     if '练' in message:return dict(text='练习一下：'+groups[tag][0]['q']['title']+' 先不看选项说出理由，再点下方「重做错题」验证。')
     if '计划' in message:return dict(text='今天先复习「'+tag+'」，重做这一组的 '+str(len(groups[tag]))+' 道错题。明天遮住解析再测一次，周末对比两次答题思路。')
     return dict(text=lesson['lecture'])

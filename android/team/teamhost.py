@@ -1,4 +1,4 @@
-"""Isolated, offline Android team build. No campus config, files or accounts."""
+"""Android team build. Optional chat only, no campus config, files or accounts."""
 import os
 import threading
 from pathlib import Path
@@ -11,6 +11,9 @@ def start(home):
         path = Path(home)
         os.environ.update(ZH_MODE="demo", ZH_SKIP_DOTENV="1", EXAM_DB=str(path/"practice.db"))
         import server
+        import mobile_gateway
+        server.gateway = mobile_gateway.MobileGateway(path)
+        server.learning.gateway = server.gateway
         import web
         server.ROOT = Path(web.__file__).resolve().parent.parent
         if not (server.ROOT/"web"/"index.html").is_file():
