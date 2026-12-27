@@ -70,7 +70,7 @@ def practice(groups,tag,model,history):
 
 INTRO='我是学衡，知衡里的学习助手。我可以陪你分析错题、梳理知识点，也可以出一道练习题，帮你看看哪里还需要巩固。'
 
-def tutor(message,groups,tag,history=None):
+def tutor(message,groups,tag,history=None,paper_ref=""):
     # 只接受普通问答对。消息角色由服务器构造，不接受客户端指定角色。
     turns=[] if history is None else history
     require(isinstance(turns,list) and len(turns)<=6,'对话上下文过长，请开始新对话')
@@ -82,22 +82,23 @@ def tutor(message,groups,tag,history=None):
     plain=re.sub(r'[\s，,。！？!?、～~.]+','',message).lower()
     if re.fullmatch(r'(?:你好|嗨|hello|hi)?(?:学衡)?(?:请问|请)?(?:你是谁|你是哪位|你叫什么(?:名字)?|介绍一下你自己|介绍下自己|自我介绍(?:一下)?|你能做什么|你有什么功能|whoareyou)(?:呀|啊|呢|吗)?',plain):
         return dict(text=INTRO)
-    tag=tag if tag in groups else next(iter(groups),'')
+    tag=tag if tag in groups and not paper_ref else ''
     use_lesson=bool(tag and (tag.lower() in plain or re.search(
         r'错因|错题|我错|我选|选错|未作答|这[道个一]?题|这道|本题|当前知识点|复习计划|给我练习|讲解一下|^讲解$|我想练习|给我计划',plain)))
     lesson=local_lesson(tag,groups[tag]) if tag else {}
     context=dict(question=message,topic=tag if use_lesson else '',
                  reference=lesson.get('lecture','')[:1500] if use_lesson else '')
+    if paper_ref:context['reference']=paper_ref
     # 网络故障时只使用本机材料，避免静默切换到另一条计费接口。
     try:
         reply=remote_tutor(context,turns)
         if reply is not None:
             return reply
     except (OSError,ValueError,KeyError,TypeError,IndexError,AttributeError):
-        fallback=local_tutor(message,groups,tag,lesson,use_lesson)
+        fallback=dict(text=paper_ref) if paper_ref else local_tutor(message,groups,tag,lesson,use_lesson)
         fallback['text']='【在线服务暂不可用 · 本地复习】'+fallback['text']
         return fallback
-    return local_tutor(message,groups,tag,lesson,use_lesson)
+    return dict(text=paper_ref) if paper_ref else local_tutor(message,groups,tag,lesson,use_lesson)
 
 def remote_tutor(context,turns):
     if agents.config('AVATAR_URL') and agents.config('AVATAR_KEY'):
@@ -123,6 +124,7 @@ def remote_tutor(context,turns):
 
 def local_tutor(message,groups,tag,lesson,use_lesson=True):
     if tag and not use_lesson:return dict(text='当前只能查看本地资料。可以点「讲讲错因」，或在联网后继续提问。')
+    if groups and not tag:return dict(text='可以关联一道错题，或说“总结最近的错题”查看近期学习情况。')
     if not tag:return dict(text='先去考试大厅完成一套试题吧。交卷后我会按你的错题整理复习重点。')
     if '练' in message:return dict(text='练习一下：'+groups[tag][0]['q']['title']+' 先不看选项说出理由，再点下方「重做错题」验证。')
     if '计划' in message:return dict(text='今天先复习「'+tag+'」，重做这一组的 '+str(len(groups[tag]))+' 道错题。明天遮住解析再测一次，周末对比两次答题思路。')

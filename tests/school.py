@@ -137,6 +137,8 @@ def check_exam(a,t,s,b):
     for who in (s,t):who('reply',bad=True,id=post,message='明天')
     a('reply',id=post,message='明天')
     assert s('wall')['posts'][0]['reply']=='明天'
+    assert s('inbox')['items'][0]['kind']=='回音壁有新回复'
+    assert not any(n['kind']=='回音壁有新回复' for n in t('inbox')['items'])
 
 def run():
     with tempfile.TemporaryDirectory() as td,patch('identity.smtplib.SMTP_SSL',SMTP),patch('agents.remote',fake_api):
@@ -182,6 +184,8 @@ def run():
             assert s('practice',tag=tag,ai=True)['qs'][0]['tag']==tag
             assert s('video',tag=tag,confirmed=True)['status']=='submitted'
             assert s('video',tag=tag)['status']=='succeeded'
+            assert s('video',tag=tag)['status']=='succeeded'
+            assert sum(n['kind']=='视频已生成' for n in s('inbox')['items'])==1
             assert s('tutor',tag=tag,message='讲解')['text']=='数字人模拟'
             assert t('generate',topic='根据场景出题',n=1)['qs'][0]['title']==QUESTIONS[2]['title']
             b('lesson',tag=tag,bad=True)

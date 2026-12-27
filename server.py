@@ -13,7 +13,7 @@ if os.getenv('ZH_SKIP_DOTENV')!='1' and os.getenv('ZH_MODE')!='demo' and (ROOT/'
         if '=' in line and not line.startswith('#'):
             k,v=line.split('=',1)
             os.environ.setdefault(k.strip(),v.strip())
-import agents, learning, identity, exam
+import agents, learning, identity, exam, coach, threading, random
 from identity import DEMO, SUFFIX, require
 from bank import QUESTIONS
 
@@ -51,6 +51,9 @@ def seed(db):
 def init():
     with closing(sqlite3.connect(DB)) as db, db:
         db.executescript("""
+        CREATE TABLE IF NOT EXISTS notices(id INTEGER PRIMARY KEY,user TEXT,kind TEXT,body TEXT,stamp TEXT DEFAULT(datetime('now','localtime')),seen INTEGER DEFAULT 0,event TEXT,UNIQUE(user,event));
+        CREATE INDEX IF NOT EXISTS inbox_user ON notices(user,id);
+        CREATE TABLE IF NOT EXISTS video_checks(user TEXT,task TEXT,checked INTEGER,PRIMARY KEY(user,task));
         CREATE TABLE IF NOT EXISTS people(email TEXT PRIMARY KEY,role TEXT,name TEXT,grade TEXT,enabled INTEGER DEFAULT 1);
         CREATE TABLE IF NOT EXISTS credentials(email TEXT PRIMARY KEY, password_hash TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS papers(id INTEGER PRIMARY KEY,title TEXT,qs TEXT,owner TEXT,grade TEXT,start INTEGER,active INTEGER DEFAULT 1);
@@ -115,12 +118,34 @@ def uncertain_video():
                 message='视频创建结果不确定，请联系管理员核实，勿重复创建')
 
 
+def notify(sql,user,kind,body,event=None):
+    sql("INSERT OR IGNORE INTO notices(user,kind,body,event) VALUES(?,?,?,?)",(user,kind,body,event))
+
+def check_video_later(db,user):
+    # 仅查询已提交的任务，跨标签页限频。外部请求不占用消息接口的数据库事务。
+    if DEMO or not agents.ready()['video']:return
+    row=db.execute("""SELECT r.tag,r.task FROM resources r
+        LEFT JOIN video_checks c ON c.user=r.user AND c.task=r.task
+        WHERE r.user=? AND r.task IS NOT NULL AND r.task!=''
+        AND NOT EXISTS(SELECT 1 FROM notices WHERE user=r.user AND event='video:'||r.task)
+        AND COALESCE(c.checked,0)<? ORDER BY c.checked LIMIT 1""",(user,int(time.time())-60)).fetchone()
+    if not row:return
+    tag,task=row
+    db.execute('INSERT OR REPLACE INTO video_checks VALUES(?,?,?)',(user,task,int(time.time())))
+    path=DB
+    def check():
+        with closing(sqlite3.connect(path,timeout=12)) as conn,conn:
+            query_video(conn,user,tag,task)
+    threading.Thread(target=check,daemon=True).start()
+
 def query_video(db, user, tag, task):
     try:
         result = agents.video('',task)
     except (ValueError, OSError, TypeError, AttributeError, KeyError):
         return dict(status='unavailable',url='',message='暂时无法查询，请稍后查询原任务')
     status = result.get('status') if isinstance(result,dict) else None
+    if status=='succeeded' and result.get('url'):
+        notify(db.execute,user,'视频已生成','「'+tag+'」讲解视频已就绪，前往学习空间查看。','video:'+task)
     if status in ('failed','expired','cancelled','canceled'):
         db.execute('UPDATE resources SET task=NULL WHERE user=? AND tag=? AND task=?',(user,tag,task))
     elif status not in ('submitted','queued','running','succeeded','unavailable'):
@@ -204,9 +229,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(out.getvalue().encode('utf-8-sig'),'text/csv')
         if p=='/mode':return self.reply(dict(demo=DEMO))
         if p in ('/','/app.js','/studio.js','/study.js','/motion.js','/style.css',
-                 '/avatar.js','/mentor.html','/vendor/three.module.min.js'):
+                 '/avatar.js','/hub.js','/face.png','/mentor.html','/vendor/three.module.min.js'):
             file=ROOT/'web'/('index.html' if p=='/' else p[1:])
-            self.reply(file.read_bytes(),{'/':'text/html','/mentor.html':'text/html','/style.css':'text/css'}.get(p,'text/javascript'))
+            self.reply(file.read_bytes(),{'/face.png':'image/png','/':'text/html','/mentor.html':'text/html','/style.css':'text/css'}.get(p,'text/javascript'))
         else:self.reply({},code=404)
 
     def do_POST(self):
@@ -256,6 +281,11 @@ class Handler(BaseHTTPRequestHandler):
             sessions.pop(sid,None)
             self.cookie=secrets.token_urlsafe(32)
             needs=not DEMO and role!='admin' and not sql('SELECT 1 FROM credentials WHERE email=?',(email,)).fetchone()
+            ua=getattr(self,'headers',{}).get('User-Agent','')
+            device=next((x for x in ('iPhone','iPad','Android','Windows','Macintosh','Linux') if x in ua),'浏览器')
+            parallel=any(who==email and end>time.time() for who,end in list(sessions.values()))
+            notify(sql,email,'登录成功',device+' · 已登录知衡')
+            if parallel:notify(sql,email,'安全提醒','检测到其他有效登录会话，本次来自 '+device+'。可能是另一浏览器或设备。如非本人，请在消息中心退出其他会话。')
             sessions[self.cookie]=email,time.time()+(600 if needs else 28800)
             return dict(user=email,needsPassword=needs)
         u,expiry=sessions.get(sid,('',0))
@@ -295,6 +325,17 @@ class Handler(BaseHTTPRequestHandler):
                 sql('ROLLBACK TO after_settlement')
                 db.commit()
                 raise
+        if op=='inbox':
+            check_video_later(db,u)
+            return dict(items=[dict(r) for r in sql('SELECT id,kind,body,stamp,seen FROM notices WHERE user=? ORDER BY id DESC LIMIT 80',(u,))],
+                        unread=sql('SELECT COUNT(*) FROM notices WHERE user=? AND seen=0',(u,)).fetchone()[0])
+        if op=='read-inbox':
+            sql('UPDATE notices SET seen=1 WHERE user=? AND id<=?',(u,int(d['until'])))
+            return {}
+        if op=='end-others':
+            for key,(who,_) in list(sessions.items()):
+                if who==u and key!=sid:sessions.pop(key,None)
+            return {}
         if op=='profile':
             sql('UPDATE people SET name=? WHERE email=?',(text_field(d,'name',20),u))
             return {}
@@ -307,6 +348,8 @@ class Handler(BaseHTTPRequestHandler):
         if op=='reply':
             require(admin)
             require(sql("UPDATE posts SET reply=?,replytime=datetime('now','localtime') WHERE id=?",(text_field(d,'message',600),int(d['id']))).rowcount,'帖子不存在')
+            author=sql('SELECT author FROM posts WHERE id=?',(int(d['id']),)).fetchone()[0]
+            notify(sql,author,'回音壁有新回复',d['message'][:180])
             return {}
         if op in ('toggle','assign'):
             require(admin and u!=d['id'])
@@ -336,11 +379,28 @@ class Handler(BaseHTTPRequestHandler):
             row=sql('INSERT INTO papers(title,qs,owner,grade,start,end_at) VALUES(?,?,?,?,?,?)',
                     (title,dump(qs),u,grade,start,end))
             return dict(id=row.lastrowid,endAt=end,now=now)
+        if op=='remix':
+            require(student)
+            title,items=coach.scope(sql,u,d.get('paper'),text_field(d,'tag',200) if d.get('tag') else '')
+            require(items,'暂无可练习的错题')
+            qs=[a['q'] for a in items[:30]]
+            random.SystemRandom().shuffle(qs)
+            return dict(qs=qs,title=title+' · 错题重练')
         if op in ('lesson','video','tutor','practice','record'):
             require(student)
             groups=learning.mistakes(sql,u)
             tag=d.get('tag','')
-            if op=='tutor':return learning.tutor(text_field(d,'message',500),groups,tag,d.get('history',[]))
+            if op=='tutor':
+                msg=text_field(d,'message',500)
+                require(isinstance(tag,str),'无效知识点')
+                pid=d.get('paper')
+                tool=coach.study_tool(sql,u,pid,tag,msg)
+                if tool:return tool
+                ref=''
+                if pid is not None:
+                    title,items=coach.scope(sql,u,pid)
+                    ref=coach.explain(title,items,msg)
+                return learning.tutor(msg,groups,tag,d.get('history',[]),ref)
             if op=='practice':
                 return dict(qs=learning.practice(groups,tag,bool(d.get('ai')),history(sql,u)))
             if op=='record':

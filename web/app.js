@@ -141,7 +141,7 @@ async function busy(el,action,label='请稍候…'){
   }
 }
 function login(adminMode=false,byPassword=false){
-  clearTutorSession()
+  resetHub();clearTutorSession()
   const emailValue=$('email')?.value||''
   clearInterval(tabTimer)
   if(window.speechSynthesis?.speaking)speechSynthesis.cancel()
@@ -231,16 +231,17 @@ function setupPassword(email){
 }
 async function logout(){await api('logout');login()}
 function frame(body,tab=active,hide=false){
-  if($('actor'))closeTutor()
+  dismissHub();if($('actor'))closeTutor()
   clearInterval(tabTimer);active=tab
   if(window.speechSynthesis?.speaking)speechSynthesis.cancel()
   const menus=role=='student'?[['考试大厅','home'],['成绩复盘','review'],['学衡','spark'],['学习空间','learn'],['我的','person']]:
     role=='teacher'?[['考试管理','home'],['出题','create'],['考情分析','review'],['我的','person']]:[['平台概览','home'],['账号管理','people'],['回音壁','wall'],['我的','person']]
   let nav=menus.map(([name,key],i)=>btn(svg(key)+'<span>'+name+'</span>','go('+i+')',(i==tab?'current ':'')+(key=='spark'?'center':''))).join('')
   const initial=esc((S?.name||'?')[0])
-  root.innerHTML=`<header><div class="between">${brand}<div class="user">${demo?'<span class="pill">体验版</span>':''}<small>${roles[role]}端</small><b>${esc(S?.name||'')}</b><span class="avatar">${initial}</span></div></div></header>
+  root.innerHTML=`<header><div class="between">${brand}<div class="user">${hide?"":hubButtons()}${demo?'<span class="pill">体验版</span>':''}<small>${roles[role]}端</small><b>${esc(S?.name||'')}</b><span class="avatar">${initial}</span></div></div></header>
   <div class="page">${body}</div>${hide?'':`<nav aria-label="底部导航">${nav}</nav>`}`
   window.scrollTo(0,0)
+  mountHub(hide)
 }
 async function refresh(){
   S=await api('state');role=S.role;demo=S.demo
@@ -375,7 +376,7 @@ function hall(filter=0){
     </div>
     <div class="recent-card-actions">
       ${btn('复盘错题','openPaper('+last.id+')','')}
-      ${btn('问学衡','go(2)','primary')}
+      ${btn('问学衡','askAboutPaper('+last.id+')','primary')}
     </div>
   </div>`:''
 

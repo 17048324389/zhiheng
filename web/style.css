@@ -1556,3 +1556,87 @@ header.chat-topbar{
 @media(prefers-reduced-motion:reduce){
   *{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
+
+/* 学衡工具、个人偏好和通知 */
+body[data-side] .primary{background:linear-gradient(130deg,var(--b),var(--b-hover))}
+body[data-side] .hero{background:linear-gradient(125deg,var(--b-hover),var(--b) 60%,var(--teal))}
+body[data-side] .hero button{background:white;color:var(--b)}
+body[data-side] nav button.center svg,.logo{background:linear-gradient(135deg,var(--teal),var(--b) 75%)}
+body[data-side] progress::-webkit-progress-value{background:linear-gradient(90deg,var(--b),var(--teal))}
+body[data-mirror=yes] nav{flex-direction:row-reverse}
+.user .hub-btn,#mic{display:grid;place-items:center;color:var(--b);background:var(--b-soft);border:0;position:relative;padding:0;min-height:36px;width:36px;flex-shrink:0;border-radius:50%}
+#unread{background:#d5374e;color:white;font:700 10px/17px system-ui;min-width:17px;border-radius:14px;position:absolute;right:-4px;top:-4px}
+#faceDock{position:fixed;z-index:18;right:12px;bottom:calc(116px + env(safe-area-inset-bottom));width:56px;height:56px;padding:0;border-radius:50%;border:3px solid white;box-shadow:0 6px 22px #142b5738;touch-action:manipulation}
+#faceDock img{width:100%;height:100%;border-radius:50%;display:block}
+#faceDock span{position:absolute;right:-4px;bottom:-2px;width:23px;height:23px;border-radius:50%;display:grid;place-items:center;background:var(--b);color:white;border:2px solid white}
+#faceDock svg{width:14px}
+body[data-side=left] #faceDock{left:12px;right:auto}
+body[data-high=yes] #faceDock{bottom:auto;top:25vh}
+#hubDialog,#tour section{border:0;border-radius:23px;box-shadow:0 18px 80px #10244036;background:white;color:var(--ink)}
+#hubDialog{width:min(450px,94vw);margin:auto;padding:0;max-height:84dvh;overscroll-behavior:contain}
+#hubDialog section,#tour section{padding:21px}
+#hubDialog::backdrop{background:#0a1c4570;backdrop-filter:blur(4px)}
+#hubDialog fieldset{padding:0;border:0;margin:18px 0}
+#hubDialog legend{margin:0 0 9px;font-weight:bold}
+.hub-choice{display:flex;gap:6px}
+.hub-choice button{flex:1;padding:9px 2px;font-size:13px;color:var(--g)}
+.hub-choice i{display:block;width:24px;height:24px;border-radius:50%;margin:0 auto 6px}
+.hub-choice button[aria-pressed=true]{color:var(--b);border-color:var(--b);background:var(--b-soft)}
+.notice{padding:14px 10px;border-radius:15px;margin-top:8px;border:1px solid var(--line-soft);overflow-wrap:anywhere}
+.notice small{display:block;margin:4px 0;font-size:12px}
+.notice.fresh{background:var(--b-soft)}
+.notice.fresh b:before{content:"";display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:9px;background:var(--b)}
+.notice p,#tour p{line-height:1.6;margin:8px 0;color:var(--g)}
+#tour{position:fixed;inset:0;z-index:200;overflow:hidden;touch-action:none}
+.focus-ring{position:absolute;border:2px solid white;box-shadow:0 0 0 200vmax #081935a8;border-radius:18px}
+#tour section{position:absolute;width:min(320px,93vw)}
+#tour section:before{content:'';position:absolute;top:-9px;left:var(--tip);width:20px;height:20px;transform:translateX(-50%) rotate(45deg);background:#fff}
+#tour section.above:before{top:auto;bottom:-9px}
+#tour small{color:var(--b);font-weight:bold}
+#tour h2{margin:8px 0 0}
+#tour .between{margin-top:18px}
+body:has(#tour),body:has(#hubDialog[open]),body:has(.voice-mode){overflow:hidden}
+#mic.listening{background:#bf254c;color:white;box-shadow:0 0 0 5px #fa507629}
+#enlarge{align-self:flex-start;padding:1px;min-height:28px}
+#tutorShell:has(.mentor-strip.folded) :is(.mentor-strip,.speech-tools,#mic,button[onclick^="speakTutorTurn"]){display:none}
+#tutorShell.voice-mode{position:fixed;inset:0;z-index:80;display:block;background:var(--bg);padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+.voice-mode .chat-main{margin:auto;max-width:850px;height:100%;border:0;border-radius:0}
+.voice-mode .chat-sidebar,.voice-mode .chat-topbar,.voice-mode #askChips,.voice-mode .chat-info,.voice-mode .starter-grid{display:none}
+.voice-mode .mentor-strip{padding:0;display:block;height:clamp(130px,42dvh,490px);flex-shrink:0}
+.voice-mode .mentor-portrait{width:100%;height:100%;border-radius:0;border:0;background:radial-gradient(ellipse at 50% 70%,white,var(--b-soft) 60%,#c1e2ff)}
+.voice-mode .mentor-meta{position:absolute;inset:12px 12px auto;flex-direction:row;align-items:center;justify-content:space-between}
+.voice-mode .mentor-meta small{display:none}
+.voice-mode #enlarge{padding:7px 12px;border-radius:24px;background:#ffffffdb}
+.voice-mode #mic{width:48px;height:48px;background:var(--b);color:white}
+.voice-mode #mic.listening{background:#bf254c}
+.voice-mode .chat-scroll-wrap{min-height:36px}
+.voice-mode .composer{margin-bottom:env(safe-area-inset-bottom)}
+.drill{font-size:14px;padding:9px 14px}
+@media(max-width:650px){
+ .user:has(.hub-btn) b{max-width:19vw;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+ .user:has(.hub-btn) .pill{display:none}
+ #faceDock{width:49px;height:49px;right:9px;bottom:calc(96px + env(safe-area-inset-bottom))}
+ .composer-actions{gap:4px}
+ .composer-actions button{padding:7px 9px}
+ .composer-box textarea{min-width:0}
+ #mentorStrip:not(.folded){gap:6px}
+ .mentor-meta{gap:1px}
+ .mentor-meta small{font-size:11px}
+}
+@media(max-height:540px){.voice-mode .mentor-strip{height:27dvh}.voice-mode .speech-tools{display:none}#tour section{padding:10px}}
+header.chat-topbar>.chat-topbar-left,header.chat-topbar>.chat-topbar-right{min-height:0;padding:0}
+.chat-topbar-left>button{flex-shrink:0}
+.chat-topbar .topic-tag-remove{width:24px;height:24px;min-height:24px;padding:0;flex-shrink:0}
+.voice-mode .mentor-meta strong{font-size:13px;background:#ffffffdc;border-radius:20px;padding:7px 10px}
+@media(max-width:700px){
+ .chat-topbar-left:has(.topic-tag-chip,.topic-attach-select) #chatSessionTitle{display:none}
+ .chat-topbar-left .topic-tag-chip,.chat-topbar-left .topic-attach-select{max-width:100%;min-width:0}
+ .chat-topbar-left .topic-tag-chip{flex:0 1 auto}
+ .chat-topbar-left .topic-attach-select{flex:1}
+ .chat-topbar:has(.chat-topbar-right button:nth-child(3)) .chat-topbar-left{flex:1 1 100%}
+}
+.sort-nav{display:flex;gap:3px;text-align:center}
+.sort-nav>div{flex:1;min-width:0;padding:9px 0 4px;background:var(--b-soft);border-radius:12px}
+.sort-nav b{display:block;font-size:clamp(10px,3vw,13px);white-space:nowrap;color:var(--ink)}
+.sort-nav button{min-width:0;width:49%;min-height:34px;border:0;background:none;padding:0;font-size:22px;color:var(--b)}
+.sort-nav button:disabled{opacity:.2}

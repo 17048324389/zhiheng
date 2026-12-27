@@ -685,7 +685,7 @@ function review(){
    else if(ans===q.answer)correctCount++
    else wrongCount++
   })
-  html=stats([['成绩',R.score+' 分'],['正确',correctCount+' 题'],['错误',wrongCount+' 题'],['未作答',unansweredCount+' 题']])+`<div class="row wrap">${(wrongCount+unansweredCount)>0?btn('重做本次错题','redoThis()'):''}${btn('知识图谱','go(1)','')+btn('学习空间','go(3)','')}</div>`+html
+  html=stats([['成绩',R.score+' 分'],['正确',correctCount+' 题'],['错误',wrongCount+' 题'],['未作答',unansweredCount+' 题']])+`<div class="row wrap">${(wrongCount+unansweredCount)>0?btn('重做本次错题','redoThis()'):''}${(!training&&!inPaper?btn('问学衡','askAboutPaper('+pid+')','primary'):'')+btn('知识图谱','go(1)','')+btn('学习空间','go(3)','')}</div>`+html
  }
  if(complete)html+=btn(native?'复制复习笔记':'下载复习笔记','notes()','wide')
  frame(`<div class="narrow stack">${paperHeading()}${training?'<small>练习记录独立保存，不改变考试分数。</small>':''}${html}</div>`,role=='student'?1:0,inPaper)
@@ -987,7 +987,7 @@ function setSpeechUI(activeTalk,msg=''){
 // 按账号隔离的多会话存储（localStorage，最多 20 条会话、每条最多 24 轮）；外部接口仅携带最近 6 轮
 const TUTOR_MAX_SESSIONS=20,TUTOR_MAX_TURNS=24
 const tutorStoreKey=()=>'zh-chat-sessions-v1:'+S.demo+':'+S.user
-let chatSessions=[],activeSessionId=null,chatTurns=[],chatEpoch=0,releaseAvatar=null,autoRead=false
+let chatSessions=[],activeSessionId=null,chatTurns=[],chatEpoch=0,releaseAvatar=null,autoRead=true
 let chatAbortCtrl=null,chatAbortUser=false,chatDrawerOpen=false,chatPinBottom=true,chatFolded=false,codeCopyBuf=[],codeCopySeq=0,starterPrompts=[]
 
 function makeTutorSession(tag=''){
@@ -1008,6 +1008,9 @@ function loadTutorStore(){
     .filter(s=>s&&typeof s.id==='string')
     .map(s=>({
      id:s.id,
+     paper:Number.isSafeInteger(s.paper)?s.paper:null,
+     contextStart:Number.isSafeInteger(s.contextStart)?s.contextStart:0,
+     drills:Array.isArray(s.drills)?s.drills:[],
      title:typeof s.title==='string'&&s.title.trim()?s.title.trim().slice(0,30):'新对话',
      tag:typeof s.tag==='string'?s.tag:'',
      turns:Array.isArray(s.turns)?s.turns.filter(p=>Array.isArray(p)&&p.length===2&&p.every(v=>typeof v==='string')).slice(-TUTOR_MAX_TURNS):[],
@@ -1051,14 +1054,14 @@ function ensureActiveSession(preferTag=null){
  return curr
 }
 function closeTutor(){
- chatEpoch++;askPending=false;chatAbortUser=false
+ cancelMic();chatEpoch++;askPending=false;chatAbortUser=false
  if(chatAbortCtrl){try{chatAbortCtrl.abort()}catch{};chatAbortCtrl=null}
  if(releaseAvatar){releaseAvatar();releaseAvatar=null}
  stopSpeech()
 }
 function clearTutorSession(){
  closeTutor()
- chatSessions=[];activeSessionId=null;chatTurns=[];lastAsked='';autoRead=false;chatDrawerOpen=false;chatPinBottom=true;chatFolded=false
+ chatSessions=[];activeSessionId=null;chatTurns=[];lastAsked='';autoRead=true;chatDrawerOpen=false;chatPinBottom=true;chatFolded=false
  codeCopyBuf=[];codeCopySeq=0
  try{for(const k of Object.keys(sessionStorage))if(k.startsWith('zh-tutor:'))sessionStorage.removeItem(k)}catch{}
 }
@@ -1123,7 +1126,7 @@ function deleteTutorSession(id){
 function unlinkTutorTopic(){
  const s=getActiveSession()
  if(!s)return
- s.tag='';s.updatedAt=Date.now()
+ s.contextStart=s.turns.length;s.tag='';s.paper=null;s.updatedAt=Date.now()
  saveTutorStore()
  assistantPage(false)
 }
@@ -1134,7 +1137,7 @@ function attachTutorTopic(idxStr){
  focusTopic=idx
  const s=getActiveSession()
  if(!s)return
- s.tag=g.tag;s.updatedAt=Date.now()
+ s.contextStart=s.turns.length;s.paper=null;s.tag=g.tag;s.updatedAt=Date.now()
  saveTutorStore()
  assistantPage(false)
 }
@@ -1214,7 +1217,7 @@ function regenerateTutor(){
  if(askPending)return
  const s=getActiveSession()
  if(!s||!s.turns.length)return
- const [lastQ]=s.turns.pop()
+ const [lastQ]=s.turns.pop();s.drills?.pop();s.contextStart=Math.min(s.contextStart||0,s.turns.length)
  chatTurns=s.turns
  s.updatedAt=Date.now()
  saveTutorStore()
@@ -1269,7 +1272,7 @@ async function showTutor(host){
  }
 }
 function renderMsgTools(idx,isLatest){
- return `<div class="msg-tools"><button type="button" class="msg-tool-btn" onclick="copyTutorTurn(${idx},this)">复制</button><button type="button" class="msg-tool-btn" onclick="speakTutorTurn(${idx})">朗读</button>${isLatest?'<button type="button" class="msg-tool-btn" onclick="regenerateTutor()">重新生成</button>':''}</div>`
+ return `<div class="msg-tools">${drillButton(idx)}<button type="button" class="msg-tool-btn" onclick="copyTutorTurn(${idx},this)">复制</button><button type="button" class="msg-tool-btn" onclick="speakTutorTurn(${idx})">朗读</button>${isLatest?'<button type="button" class="msg-tool-btn" onclick="regenerateTutor()">重新生成</button>':''}</div>`
 }
 function tutorHistory(){
  const log=$('turns')
@@ -1295,6 +1298,7 @@ function renderTutorSidebar(){
 }
 function togglePortrait(el){
  chatFolded=!chatFolded
+ if(chatFolded){stopSpeech();cancelMic();setSpeechUI(false);$('actor')?.querySelector('video')?.pause();$('tutorShell')?.classList.remove('voice-mode')}
  const strip=$('mentorStrip')
  if(strip)strip.classList.toggle('folded',chatFolded)
  if(el){el.textContent=chatFolded?'展开形象':'收起形象';el.setAttribute('aria-expanded',String(!chatFolded))}
@@ -1307,10 +1311,13 @@ function assistantPage(reloadStore=true){
  if(studyError)return frame(`<div class="narrow stack"><h1>学衡</h1>${statusCard('error','学习上下文加载失败',studyError,btn('重试','retryLoadStudy(2)','primary'))}</div>`,2)
  const s=reloadStore?ensureActiveSession(null):(getActiveSession()||ensureActiveSession(null))
  const tag=s?.tag||''
+ const selected=S.papers.find(p=>p.result&&p.id===s.paper)
  const topicIdx=tag?groups.findIndex(g=>g.tag===tag):-1
  const mode=S.models.avatar?'数字人接口':S.models.chat?'AI 辅导':'本地复习'
- const welcome=S.models.avatar||S.models.chat?'可以直接问我，也可以接着追问。问题、关联错题与最近六轮对话会发给已配置的服务。':'本地复习支持错因回顾、复习计划和练习提示。自由对话需配置文本模型。'
- const starterItems=[
+ const welcome=S.models.avatar||S.models.chat?'试试“打开成绩复盘”或“用最近错题组卷”。在线问答会发送问题、关联错题及最近六轮对话。':'本地复习支持错因回顾、复习计划和练习提示。自由对话需配置文本模型。'
+ const starterItems=selected?[
+  ['总结本卷错题','帮我总结这套卷子的错题'],['重组练习卷','用这套卷子的错题重组一套卷子'],['复习计划','请根据本卷错题制定复习计划']
+ ]:[
   ['分析这道错题',tag?'请帮我分析「'+tag+'」的错因和解题思路':'帮我分析最近一道错题的解题思路'],
   ['换一种解释',tag?'请用更通俗的例子重新解释「'+tag+'」':'请换一种更通俗的方式解释当前概念'],
   ['出一道变式题',tag?'请围绕「'+tag+'」出一道变式选择题考考我':'请围绕重点概念出一道变式练习题']
@@ -1327,7 +1334,7 @@ function assistantPage(reloadStore=true){
     <div class="chat-topbar-left">
      <button type="button" class="link" aria-label="展开会话列表" onclick="toggleTutorDrawer()">☰ 会话</button>
      <b id="chatSessionTitle">${esc(s?.title||'新对话')}</b>
-     ${tag?`<span class="topic-tag-chip" title="${esc(tag)}"><span>${esc(tag)}</span><button type="button" class="topic-tag-remove" aria-label="移除关联错题" onclick="unlinkTutorTopic()">×</button></span>`:(groups.length?`<select id="topicPick" class="topic-attach-select" aria-label="关联错题知识点" onchange="attachTutorTopic(this.value)"><option value="">+ 关联错题</option>${groups.map((g,i)=>`<option value="${i}">${esc(g.tag)}</option>`).join('')}</select>`:'')}
+     ${selected?`<span class="topic-tag-chip"><span>试卷 · ${esc(selected.title)}</span><button class="topic-tag-remove" aria-label="移除关联试卷" onclick="unlinkTutorTopic()">×</button></span>`:tag?`<span class="topic-tag-chip"  title="${esc(tag)}"><span>${esc(tag)}</span><button type="button" class="topic-tag-remove" aria-label="移除关联错题" onclick="unlinkTutorTopic()">×</button></span>`:(groups.length?`<select id="topicPick" class="topic-attach-select" aria-label="关联错题知识点" onchange="attachTutorTopic(this.value)"><option value="">+ 关联错题</option>${groups.map((g,i)=>`<option value="${i}">${esc(g.tag)}</option>`).join('')}</select>`:'')}
     </div>
     <div class="chat-topbar-right">
      ${topicIdx>=0?btn('重做错题','retry('+topicIdx+')','link')+btn('看讲义','detail('+topicIdx+')','link'):''}
@@ -1336,12 +1343,12 @@ function assistantPage(reloadStore=true){
    </header>
    <div id="mentorStrip" class="mentor-strip${chatFolded?' folded':''}">
     <div class="mentor-portrait"><div id="actor"><span class="spinner"></span></div></div>
-    <div class="mentor-meta"><strong>学衡 · ${esc(mode)}</strong><small>轻点打招呼 · 拖动转头</small></div>
+    <div class="mentor-meta"><strong>学衡 · ${esc(mode)}</strong><small>轻点打招呼 · 拖动转头</small><button class="link" id="enlarge" onclick="voiceMode()">放大对话</button></div>
    </div>
    <div class="chat-scroll-wrap">
     <div id="conversation" role="log" aria-label="辅导对话" onscroll="onChatScroll()">
      <small class="chat-info">${welcome}</small>
-     ${chatTurns.length?'':`<div id="welcomeChat" class="welcome-chat"><b>${tag?'一起复习「'+esc(tag)+'」':'今天想学什么？'}</b><p>${tag?'已关联本知识点错题，随时可以移除标签自由提问。':'可以问一个概念，也可以让我一步一步讲解。'}</p><div class="starter-grid">${starterItems.map(([label],idx)=>`<button type="button" class="starter-card" onclick="askStarter(${idx})"><b>${esc(label)}</b><small>${esc(tag?'结合当前错题':'自由提问')}</small></button>`).join('')}</div></div>`}
+     ${chatTurns.length?'':`<div id="welcomeChat" class="welcome-chat"><b>${selected?'《'+esc(selected.title)+'》 · '+selected.result.score+' 分':tag?'一起复习「'+esc(tag)+'」':'今天想学什么？'}</b><p>${selected?'已关联本次答卷的 '+groups.flatMap(g=>g.items).filter(a=>a.paper===selected.id).length+' 道错题。可以直接问具体题号。':tag?'已关联本知识点错题，随时可以移除标签自由提问。':'可以问一个概念，也可以让我一步一步讲解。'}</p><div class="starter-grid">${starterItems.map(([label],idx)=>`<button type="button" class="starter-card" onclick="askStarter(${idx})"><b>${esc(label)}</b><small>${esc(selected?'结合本次考试':tag?'结合当前错题':'自由提问')}</small></button>`).join('')}</div></div>`}
      <div id="turns"></div>
      <div id="questionNow" class="bubble student-msg" hidden></div>
      <div id="response" aria-live="polite"></div>
@@ -1354,11 +1361,12 @@ function assistantPage(reloadStore=true){
     <div class="composer-box">
      <textarea rows="1" aria-label="向学衡提问" id="prompt" maxlength="500" placeholder="问学衡，或继续追问…" oninput="autoSizePrompt(this)" onkeydown="if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();ask($('askBtn'))}"></textarea>
      <div class="composer-actions">
+      <button type="button" id="mic" aria-label="语音输入" onclick="listenNow()">${hubIcon('mic')}</button>
       <button id="stopBtn" type="button" class="stop-btn" hidden onclick="stopTutorRequest()">停止生成</button>
       <button id="askBtn" onclick="ask(this)" class="primary">发送</button>
      </div>
     </div>
-    <div class="row speech-tools"><button id="speakBtn" type="button" class="link" onclick="speak()">朗读 / 停止</button><label><input type="checkbox" ${autoRead?'checked':''} onchange="autoRead=this.checked">自动朗读</label><span id="speechStatus" class="speech-status" role="status"></span></div>
+    <div class="row speech-tools"><button id="speakBtn" type="button" class="link" onclick="speak()">朗读 / 停止</button><label><input type="checkbox" ${autoRead?'checked':''} onchange="autoRead=this.checked;if(!autoRead){stopSpeech();setSpeechUI(false)}">自动朗读</label><span id="speechStatus" class="speech-status" role="status"></span></div>
    </div>
   </section></div>`,2)
  renderTutorSidebar();tutorHistory();scrollChat(true);showTutor($('actor'))
@@ -1374,7 +1382,7 @@ async function ask(el,i,overrideMsg){
  if(!message)return toast('请输入问题')
  const box=$('response'),actor=$('actor'),qNow=$('questionNow'),tools=$('responseTools'),stopBtn=$('stopBtn'),epoch=chatEpoch
  if(!box)return
- stopSpeech();setSpeechUI(false,'')
+ cancelMic();stopSpeech();setSpeechUI(false,'')
  askPending=true;chatAbortUser=false;lastAsked=message
  const myCtrl=typeof AbortController==='function'?new AbortController():null
  chatAbortCtrl=myCtrl
@@ -1390,15 +1398,19 @@ async function ask(el,i,overrideMsg){
  scrollChat()
  let read=false
  try{
-  const history=chatTurns.slice(-6).map(([q,a])=>[q,a.slice(0,2000)])
-  const r=await api('tutor',{tag:s.tag||'',message,history},myCtrl?{signal:myCtrl.signal}:{})
+  const history=chatTurns.slice(s.contextStart||0).slice(-6).map(([q,a])=>[q,a.slice(0,2000)])
+  const dest=commandTarget(message)
+  const r=dest?{text:'为你打开'+dest[0]+'。'}:await api('tutor',{tag:s.tag||'',paper:s.paper||null,message,history},myCtrl?{signal:myCtrl.signal}:{})
   if(!box.isConnected||epoch!==chatEpoch)return
   if(!r.text?.trim())throw Error('暂未收到回答，请重试')
   box.className='bubble tutor-msg md-body'
   box.innerHTML=renderMarkdown(r.text)
   const turnIdx=s.turns.length
+  s.drills=Array.from({length:turnIdx},(_,j)=>s.drills?.[j]||null)
+  s.drills.push(r.practice||null)
+  s.drills=s.drills.slice(-TUTOR_MAX_TURNS)
   s.turns.push([message,r.text])
-  if(s.turns.length>TUTOR_MAX_TURNS)s.turns=s.turns.slice(-TUTOR_MAX_TURNS)
+  if(s.turns.length>TUTOR_MAX_TURNS){s.turns=s.turns.slice(-TUTOR_MAX_TURNS);s.contextStart=Math.max(0,(s.contextStart||0)-1)}
   if(s.title==='新对话')s.title=message.slice(0,18)
   s.updatedAt=Date.now()
   chatTurns=s.turns
@@ -1409,7 +1421,8 @@ async function ask(el,i,overrideMsg){
   if(tools)tools.innerHTML=renderMsgTools(Math.min(turnIdx,chatTurns.length-1),true)
   const promptEl=$('prompt')
   if(i===undefined&&overrideMsg===undefined&&promptEl&&promptEl.value.trim()===message){promptEl.value='';autoSizePrompt(promptEl)}
-  read=autoRead&&!r.video
+  if(dest){await dest[1]();return}
+  read=autoRead&&!chatFolded&&!r.video
   if(r.video&&isSafeHttps(r.video)&&actor){
    const video=document.createElement('video')
    video.playsInline=true;video.src=r.video;video.controls=true
@@ -1440,11 +1453,13 @@ async function ask(el,i,overrideMsg){
    askPending=false;chatAbortUser=false
    if(actor)actor.classList.remove('actor-thinking')
    setAskDisabled(false);scrollChat()
-   if(read)speak()
+   if(read)speak(chatTurns.at(-1)?.[1])
   }
  }
 }
 function speak(textOverride){
+ if(chatFolded)return
+ cancelMic()
  if(askPending)return toast('请等待学衡回复完成后再朗读')
  if(!('speechSynthesis'in window)||!window.speechSynthesis){
   setSpeechUI(false,'当前浏览器不支持语音朗读，请直接阅读文字回复。')
@@ -1458,10 +1473,10 @@ function speak(textOverride){
  const text=(typeof textOverride==='string'?textOverride:(chatTurns.at(-1)?.[1]||'')).trim()
  if(!text)return toast('暂无可朗读内容')
  try{
-  const line=new SpeechSynthesisUtterance(text)
+  const line=new SpeechSynthesisUtterance(text.replace(/```[\s\S]*?```/g,'代码见对话。').replace(/[*#`]/g,''))
   const epoch=chatEpoch
   line.lang='zh-CN'
-  line.onstart=()=>epoch===chatEpoch&&setSpeechUI(true,'正在朗读…')
+  line.onstart=()=>!chatFolded&&epoch===chatEpoch&&setSpeechUI(true,'正在朗读…')
   line.onend=()=>epoch===chatEpoch&&setSpeechUI(false,'')
   line.onerror=()=>epoch===chatEpoch&&setSpeechUI(false,'语音朗读不可用，文字内容不受影响。')
   speechSynthesis.speak(line)
