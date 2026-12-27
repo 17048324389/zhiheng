@@ -90,6 +90,7 @@
 - Android 试卷页提供原生字号菜单。系统字号为基准，阅读比例保存在设备的 SharedPreferences。用 build.cmd 重新构建 APK，连接 USB 调试设备并使用「连接安卓手机.cmd」。检查登录、工作台、试卷、返回复盘、字号重启后保留。网页端不会出现原生菜单。
 - 正式考试与练习均按百分制四舍五入，8 题答对 5 题得 63 分。已存历史成绩不重算。开考倒计时只用于等待开考，目前不支持限时自动收卷。
 - 可选文本模型示例见 [硅基流动快速开始](https://docs.siliconflow.cn/cn/userguide/quickstart)。在本机同时填写 CHAT_URL 为 https://api.siliconflow.cn/v1/chat/completions 、CHAT_MODEL 为 Qwen/Qwen2.5-7B-Instruct 和自己的 CHAT_KEY，先核对官方价格。只用虚构试题验证，不提交凭据、个人资料或供应商响应原文。
+- **推荐模型更新（实测）**：Qwen/Qwen2.5-7B-Instruct 在实测时段服务端持续读取超时，已改用 **THUDM/GLM-4-9B-0414**（接口地址与密钥不变，仅替换 CHAT_MODEL），响应稳定。模型异常统一以带错误码的 `ModelError` 返回，视频创建区分 VIDEO_CREATE_FAILED 与 VIDEO_CREATE_UNKNOWN；配置与错误码细节见 `docs/handoff/jing.md`，调用时序见 `docs/model-flow.md`。
 - 视频接口状态 unavailable 表示尚无可播放地址，继续查询原任务。学衡服务连接失败时使用带标识的本地复习资料。模型测试均离线运行，不代表真实服务可用。
 - 安装 requirements-dev.txt 中的依赖后，在有 Edge 的电脑运行以下命令。校验使用隔离数据，截图输出到 preview。
 
