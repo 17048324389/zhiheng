@@ -1,24 +1,95 @@
 """Campus and device-only sessions never share credentials, records or roles."""
-import json,os,secrets,threading,time
+import json,os,secrets,threading,time,socket,ssl,uuid
 from http.cookies import SimpleCookie
 from urllib.request import build_opener,HTTPRedirectHandler,Request
-from urllib.error import HTTPError
+from urllib.error import HTTPError,URLError
 import server,identity,agents,learning,coach
 
 BASE='CAMPUS_ENDPOINT'
 class Direct(HTTPRedirectHandler):
     def redirect_request(self,*a):return None
 
+class CampusRemoteError(ValueError):
+    def __init__(self,message,code,status=None,rid=None):
+        super().__init__(message)
+        self.code=code
+        self.status=status
+        self.request_id=rid
+
+def _campus_log(op,code,started,rid,status=None):
+    ms=int((time.monotonic()-started)*1000)
+    print('campus_remote op=%s code=%s http=%s ms=%d rid=%s'%(op,code,status if status is not None else '-',ms,rid),flush=True)
+
 def remote(op,d,sid):
+    rid=uuid.uuid4().hex[:12]
+    started=time.monotonic()
+    timeout=75 if op in ('lesson','practice','generate','video') else 25
+    if not isinstance(BASE,str) or not BASE.startswith('https://') or 'CAMPUS_ENDPOINT' in BASE:
+        _campus_log(op,'CAMPUS_CONFIG',started,rid)
+        raise CampusRemoteError('校园服务地址未正确配置，请联系管理员。也可返回登录页选择本机练习。','CAMPUS_CONFIG',rid=rid)
+    req=Request(BASE+'/'+op,json.dumps(d,ensure_ascii=False).encode(),
+          {'Authorization':'Bearer '+sid,'Content-Type':'application/json','User-Agent':'Zhiheng/0.5 Android','X-Request-Id':rid})
     try:
-        r=build_opener(Direct).open(Request(BASE+'/'+op,json.dumps(d,ensure_ascii=False).encode(),
-          {'Authorization':'Bearer '+sid,'Content-Type':'application/json','User-Agent':'Zhiheng/0.5 Android'}),timeout=75 if op in ('lesson','practice','generate','video') else 25)
-        with r:return json.load(r)
+        with build_opener(Direct).open(req,timeout=timeout) as r:
+            raw=r.read()
+        try:
+            return json.loads(raw)
+        except (ValueError,UnicodeError):
+            _campus_log(op,'CAMPUS_BAD_RESPONSE',started,rid)
+            raise CampusRemoteError('校园服务返回内容无法解析，请稍后重试。错误编号 %s'%rid,'CAMPUS_BAD_RESPONSE',rid=rid) from None
     except HTTPError as e:
-        try:msg=json.load(e).get('error')
-        except Exception:msg=None
-        raise ValueError(msg or '校园服务暂不可用，请稍后重试') from None
-    except Exception:raise ValueError('无法连接校园服务，请检查网络。也可返回登录页选择本机练习。') from None
+        msg=None;code=None
+        try:
+            payload=json.loads(e.read().decode('utf-8'))
+            if isinstance(payload,dict):
+                msg=payload.get('error')
+                code=payload.get('code')
+        except Exception:
+            msg=None
+        if not code:
+            if e.code==429:code='CAMPUS_RATE_LIMIT'
+            elif e.code in (401,403):code='CAMPUS_AUTH'
+            elif 500<=e.code<600:code='CAMPUS_BAD_GATEWAY'
+            else:code='CAMPUS_HTTP_%d'%e.code
+        _campus_log(op,code,started,rid,e.code)
+        if msg:
+            raise CampusRemoteError(str(msg),code,status=e.code,rid=rid) from None
+        if e.code==429:
+            friendly='校园服务当前请求较多，请稍后再试，请勿重复获取验证码。'
+        elif e.code in (401,403):
+            friendly='登录状态已失效或没有访问权限，请重新登录。'
+        elif 500<=e.code<600:
+            friendly='校园服务暂时不可用（HTTP %d），请稍后重试。'%e.code
+        else:
+            friendly='校园服务请求未被接受（HTTP %d），请稍后重试。'%e.code
+        raise CampusRemoteError(friendly+' 错误编号 %s'%rid,code,status=e.code,rid=rid) from None
+    except CampusRemoteError:
+        raise
+    except URLError as e:
+        reason=getattr(e,'reason',e)
+        if isinstance(reason,ssl.SSLError):
+            code='CAMPUS_TLS'
+            msg='校园服务安全证书校验失败。为保护账号安全不会关闭证书校验，请校准系统时间、切换网络后重试，或联系管理员配置受信访问域名。'
+        elif isinstance(reason,socket.gaierror):
+            code='CAMPUS_DNS'
+            msg='无法解析校园服务域名，请检查当前网络，或切换 Wi-Fi / 移动数据后重试。也可返回登录页选择本机练习。'
+        elif isinstance(reason,(TimeoutError,socket.timeout)):
+            code='CAMPUS_TIMEOUT'
+            msg='连接校园服务超时（%d 秒），可能是当前网络较慢或邮件发送耗时较长，请稍后重试，请勿重复点击获取验证码。'%timeout
+        elif isinstance(reason,ConnectionError):
+            code='CAMPUS_CONNECTION'
+            msg='与校园服务的连接被中断，请检查网络后重试。也可返回登录页选择本机练习。'
+        else:
+            code='CAMPUS_NETWORK'
+            msg='无法连接校园服务，请检查网络。也可返回登录页选择本机练习。'
+        _campus_log(op,code,started,rid)
+        raise CampusRemoteError(msg+' 错误编号 %s'%rid,code,rid=rid) from None
+    except (socket.timeout,TimeoutError):
+        _campus_log(op,'CAMPUS_TIMEOUT',started,rid)
+        raise CampusRemoteError('连接校园服务超时（%d 秒），请稍后重试，请勿重复点击获取验证码。'%timeout,'CAMPUS_TIMEOUT',rid=rid) from None
+    except Exception:
+        _campus_log(op,'CAMPUS_NETWORK',started,rid)
+        raise CampusRemoteError('无法连接校园服务，请检查网络。也可返回登录页选择本机练习。错误编号 %s'%rid,'CAMPUS_NETWORK',rid=rid) from None
 
 def local_tools(op,d,data):
     if op=='paper' and 'score' in data:data.update(agents.review(data['qs'],data['answers']))
