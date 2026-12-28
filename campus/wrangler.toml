@@ -1,0 +1,11 @@
+name = "zhiheng-campus-050"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+workers_dev = true
+preview_urls = false
+[observability]
+enabled = false
+[[d1_databases]]
+binding = "DB"
+database_name = "zhiheng-campus-050"
+database_id = "c1f87a43-e97b-4b14-8362-9832bf198d4f"

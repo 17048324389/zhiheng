@@ -30,6 +30,7 @@ function statusCard(kind,title,detail='',actionHtml=''){
  return `<div class="status-card status-${kind}" role="${kind==='error'?'alert':'status'}">${icon}<div><b>${esc(title)}</b>${detail?`<p class="muted">${esc(detail)}</p>`:''}${actionHtml?`<div class="retry-row">${actionHtml}</div>`:''}</div></div>`
 }
 function stopSpeech(){
+ if(typeof nativeRead!=='undefined'&&nativeRead){voicePost(nativeRead,'cancel');nativeRead=0;setSpeechUI(false)}
  try{if(window.speechSynthesis&&(speechSynthesis.speaking||speechSynthesis.pending))speechSynthesis.cancel()}catch{}
 }
 // 对齐服务端时钟偏移量：兼容 app.js 的 syncClock() 或直接更新 localOffset
@@ -1305,35 +1306,6 @@ function togglePortrait(el){
  if(!chatFolded&&$('actor')&&!releaseAvatar&&!$('actor').querySelector('video'))showTutor($('actor'))
  scrollChat()
 }
-function tutorConnection(){
- const dialog=document.createElement('dialog')
- dialog.style.cssText='border:0;border-radius:20px;width:min(90vw,390px);padding:22px;color:#173055'
- dialog.innerHTML=`<h3>学衡 · 在线问答</h3>
- <p>仅粘贴组长私下发给你的连接码。连接后，提问、最近六轮对话和相关学习资料将发送至连接码指定的服务及硅基流动。请勿输入隐私信息。</p>
- <input type="password" autocomplete="off" placeholder="粘贴连接码，勿填 API Key" aria-label="学衡连接码">
- <p role="status"></p><div class="row wrap"><button class="primary">连接</button><button>取消</button>${S.models.online?'<button>断开连接</button>':''}</div>`
- document.body.append(dialog)
- dialog.onclose=()=>dialog.remove()
- const [connect,cancel,off]=dialog.querySelectorAll('button')
- const note=dialog.querySelector('[role=status]')
- async function save(code){
-  if(code && !code.startsWith('zh1:')){note.textContent='请粘贴以 zh1: 开头的连接码';return}
-  dialog.querySelectorAll('button').forEach(b=>b.disabled=true)
-  note.textContent='正在验证连接…'
-  try{
-   const result=await api('link-tutor',{code})
-   S.models.online=result.online
-   dialog.close()
-   assistantPage(false)
-   toast(result.online?'学衡已连接，可开始对话':'已切换到本地模式')
-  }catch(e){note.textContent=e.message}
-  finally{dialog.querySelectorAll('button').forEach(b=>b.disabled=false)}
- }
- cancel.onclick=()=>dialog.close()
- connect.onclick=()=>{const code=dialog.querySelector('input').value.trim();if(code)save(code);else note.textContent='请先粘贴连接码'}
- if(off)off.onclick=()=>save('')
- dialog.showModal()
-}
 function assistantPage(reloadStore=true){
  clearExamTimers()
  closeTutor()
@@ -1342,14 +1314,12 @@ function assistantPage(reloadStore=true){
  const tag=s?.tag||''
  const selected=S.papers.find(p=>p.result&&p.id===s.paper)
  const topicIdx=tag?groups.findIndex(g=>g.tag===tag):-1
- const mode=S.models.online?'在线对话':S.models.avatar?'数字人接口':S.models.chat?'AI 辅导':'本地复习'
- const welcome=S.models.online||S.models.avatar||S.models.chat?'可以直接问我，也可以继续追问。在线问答会发送问题、相关学习资料及最近六轮对话。':S.models.mobile?'连接在线问答后即可自由对话。':'本地复习支持错因回顾、复习计划和练习提示。自由对话需配置文本模型。'
+ const mode='错题复习'
+ const welcome='可以总结错题、按知识点重练，或说“打开考试大厅”。'
  const starterItems=selected?[
   ['总结本卷错题','帮我总结这套卷子的错题'],['重组练习卷','用这套卷子的错题重组一套卷子'],['复习计划','请根据本卷错题制定复习计划']
  ]:[
-  ['分析这道错题',tag?'请帮我分析「'+tag+'」的错因和解题思路':'帮我分析最近一道错题的解题思路'],
-  ['换一种解释',tag?'请用更通俗的例子重新解释「'+tag+'」':'请换一种更通俗的方式解释当前概念'],
-  ['出一道变式题',tag?'请围绕「'+tag+'」出一道变式选择题考考我':'请围绕重点概念出一道变式练习题']
+  ['总结近期错题','总结最近的错题'],['重做错题','给我练习'],['学习空间','打开学习空间']
  ]
  codeCopyBuf=[];codeCopySeq=0;chatPinBottom=true;starterPrompts=starterItems.map(([,msg])=>msg)
  frame(`<div id="tutorShell" class="tutor-shell${chatDrawerOpen?' drawer-open':''}">
@@ -1377,7 +1347,7 @@ function assistantPage(reloadStore=true){
    <div class="chat-scroll-wrap">
     <div id="conversation" role="log" aria-label="辅导对话" onscroll="onChatScroll()">
      <small class="chat-info">${welcome}</small>
-     ${chatTurns.length?'':`<div id="welcomeChat" class="welcome-chat"><b>${selected?'《'+esc(selected.title)+'》 · '+selected.result.score+' 分':tag?'一起复习「'+esc(tag)+'」':'今天想学什么？'}</b><p>${selected?'已关联本次答卷的 '+groups.flatMap(g=>g.items).filter(a=>a.paper===selected.id).length+' 道错题。可以直接问具体题号。':tag?'已关联本知识点错题，随时可以移除标签自由提问。':'可以问一个概念，也可以让我一步一步讲解。'}</p><div class="starter-grid">${starterItems.map(([label],idx)=>`<button type="button" class="starter-card" onclick="askStarter(${idx})"><b>${esc(label)}</b><small>${esc(selected?'结合本次考试':tag?'结合当前错题':'自由提问')}</small></button>`).join('')}</div></div>`}
+     ${chatTurns.length?'':`<div id="welcomeChat" class="welcome-chat"><b>${selected?'《'+esc(selected.title)+'》 · '+selected.result.score+' 分':tag?'一起复习「'+esc(tag)+'」':'今天想学什么？'}</b><p>${selected?'已关联本次答卷的 '+groups.flatMap(g=>g.items).filter(a=>a.paper===selected.id).length+' 道错题。可以直接问具体题号。':tag?'已关联本知识点错题，可以查看错因或重做。':'试试用语音总结错题或开始重练。'}</p><div class="starter-grid">${starterItems.map(([label],idx)=>`<button type="button" class="starter-card" onclick="askStarter(${idx})"><b>${esc(label)}</b><small>${esc(selected?'结合本次考试':tag?'结合当前错题':'学习工具')}</small></button>`).join('')}</div></div>`}
      <div id="turns"></div>
      <div id="questionNow" class="bubble student-msg" hidden></div>
      <div id="response" aria-live="polite"></div>
@@ -1386,9 +1356,9 @@ function assistantPage(reloadStore=true){
     <button type="button" id="jumpBottomBtn" class="chat-jump-btn" hidden onclick="jumpToLatest()">↓ 回到最新</button>
    </div>
    <div class="composer">
-    <div id="askChips" class="row wrap">${S.models.mobile?btn(S.models.online?'在线设置':'连接在线问答','tutorConnection()','chip primary'):''}${['讲讲错因','复习计划','给我练习'].map((v,i)=>btn(v,'ask(this,'+i+')','chip')).join('')}</div>
+    <div id="askChips" class="row wrap">${['讲讲错因','复习计划','给我练习'].map((v,i)=>btn(v,'ask(this,'+i+')','chip')).join('')}</div>
     <div class="composer-box">
-     <textarea rows="1" aria-label="向学衡提问" id="prompt" maxlength="500" placeholder="问学衡，或继续追问…" oninput="autoSizePrompt(this)" onkeydown="if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();ask($('askBtn'))}"></textarea>
+     <textarea rows="1" aria-label="向学衡提问" id="prompt" maxlength="500" placeholder="说出复习指令…" oninput="autoSizePrompt(this)" onkeydown="if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();ask($('askBtn'))}"></textarea>
      <div class="composer-actions">
       <button type="button" id="mic" aria-label="语音输入" onclick="listenNow()">${hubIcon('mic')}</button>
       <button id="stopBtn" type="button" class="stop-btn" hidden onclick="stopTutorRequest()">停止生成</button>
@@ -1487,9 +1457,19 @@ async function ask(el,i,overrideMsg){
  }
 }
 function speak(textOverride){
- if(chatFolded)return
+ if(chatFolded||document.hidden)return
  cancelMic()
  if(askPending)return toast('请等待学衡回复完成后再朗读')
+ if(speechPort){
+  if(textOverride===undefined&&nativeRead){stopSpeech();return}
+  stopSpeech()
+  const text=(typeof textOverride==='string'?textOverride:(chatTurns.at(-1)?.[1]||'')).trim()
+  if(!text)return toast('暂无可朗读内容')
+  nativeRead=++voiceSeq
+  setSpeechUI(false,'正在准备朗读…')
+  voicePost(nativeRead,'speak',text.replace(/```[\s\S]*?```/g,'代码见对话。').replace(/[*#`]/g,'').slice(0,6000))
+  return
+ }
  if(!('speechSynthesis'in window)||!window.speechSynthesis){
   setSpeechUI(false,'当前浏览器不支持语音朗读，请直接阅读文字回复。')
   return toast('此浏览器不支持语音朗读')

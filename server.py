@@ -316,6 +316,7 @@ class Handler(BaseHTTPRequestHandler):
         student,teacher,admin=role=='student',role=='teacher',role=='admin'
         if op=='link-tutor':
             require(student and gateway is not None)
+            if d.get('check') is True:return gateway.check(u)
             return gateway.link(u,d.get('code'))
         now=int(stamp)
         if timed:

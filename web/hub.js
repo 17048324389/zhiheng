@@ -42,6 +42,37 @@ function runDrill(i,el){
  }).catch(e=>toast(e.message))
 }
 let micSession=null
+// The Android activity transfers a private port only to its own main document.
+let speechPort=null, voiceSeq=0, nativeRead=0
+window.addEventListener('message',e=>{
+ if(e.data!=='voice-1'||!e.ports?.[0]||window.top!==window||
+    location.hostname!=='127.0.0.1'||e.source)return
+ speechPort=e.ports[0]
+ speechPort.onmessage=event=>{
+  const {id,type,value}=JSON.parse(event.data)
+  if(id===nativeRead){
+   if(type==='speaking')setSpeechUI(true,'正在朗读…')
+   else{nativeRead=0;setSpeechUI(false,value||'')}
+   return
+  }
+  const r=micSession
+  if(!r||r.id!==id)return
+  if(type==='listening')setSpeechUI(false,'正在听，请说话。再点麦克风结束。')
+  if(type==='error'){cancelMic();setSpeechUI(false,value);toast(value)}
+  if(type==='partial'||type==='result'){
+   const result=[{transcript:value.replace(/^(你好)?学[很横恒衡]/,'$1学衡')}]
+   result.isFinal=type==='result'
+   r.onresult({results:[result]})
+  }
+ }
+})
+function voicePost(id,op,text=''){speechPort.postMessage(JSON.stringify({id,op,text}))}
+class PhoneRecognizer{
+ constructor(){this.id=++voiceSeq}
+ start(){setSpeechUI(false,'正在准备中文识别…');voicePost(this.id,'listen')}
+ abort(){voicePost(this.id,'cancel')}
+ stop(){voicePost(this.id,'finish');setSpeechUI(false,'正在识别…')}
+}
 function cancelMic(){
  const rec=micSession;micSession=null
  if(rec)try{rec.abort()}catch{}
@@ -51,7 +82,7 @@ function listenNow(){
  if(askPending)return toast('请先停止当前回答')
  if(micSession){micSession.stop();return}
  stopSpeech()
- const Recognizer=window.SpeechRecognition||window.webkitSpeechRecognition
+ const Recognizer=speechPort?PhoneRecognizer:(window.SpeechRecognition||window.webkitSpeechRecognition)
  if(!Recognizer){setSpeechUI(false,'浏览器不支持语音识别，请使用键盘听写。');return toast('可以使用键盘上的麦克风听写')}
  const epoch=chatEpoch,field=$('prompt')
  try{
@@ -91,7 +122,7 @@ async function enterVoice(){
  if(!$('tutorShell'))await go(2)
  if(!$('tutorShell')?.classList.contains('voice-mode'))voiceMode()
 }
-document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelMic()})
+document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelMic();stopSpeech();setSpeechUI(false)}})
 function hubIcon(kind){
  const d={
   mic:'M9 5a3 3 0 016 0v6a3 3 0 01-6 0z M5 10v1a7 7 0 0014 0v-1M12 18v4M9 22h6',

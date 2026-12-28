@@ -1,4 +1,4 @@
-"""Android team build. Optional chat only, no campus config, files or accounts."""
+"""Android campus app. Separate device-only practice store."""
 import os
 import threading
 from pathlib import Path
@@ -9,16 +9,19 @@ def start(home):
     global _http
     if _http is None:
         path = Path(home)
-        os.environ.update(ZH_MODE="demo", ZH_SKIP_DOTENV="1", EXAM_DB=str(path/"practice.db"))
+        os.environ.update(ZH_MODE="school", CLASS_NAMES="个人练习", ZH_SKIP_DOTENV="1", EXAM_DB=str(path/"device50.db"))
         import server
-        import mobile_gateway
-        server.gateway = mobile_gateway.MobileGateway(path)
-        server.learning.gateway = server.gateway
+        import campus_host,sqlite3,json,contextlib
+        server.Handler=campus_host.CampusHandler
         import web
         server.ROOT = Path(web.__file__).resolve().parent.parent
         if not (server.ROOT/"web"/"index.html").is_file():
             raise RuntimeError("Web assets were not extracted")
         server.init()
+        with contextlib.closing(sqlite3.connect(server.DB)) as db,db:
+            if not db.execute('SELECT COUNT(*) FROM papers').fetchone()[0]:
+                for title,qs in [('移动开发 · 阶段测验',server.QUESTIONS),('布局与交互小测',server.QUESTIONS[3:6]),('Android 开发基础',server.QUESTIONS[:5])]:
+                    db.execute("INSERT INTO papers(title,qs,owner,grade,start) VALUES(?,?,?,'个人练习',0)",(title,json.dumps(qs),'@local'))
         # Preserve the WebView storage origin across cold starts when possible.
         port_file = path/"team_port"
         try:

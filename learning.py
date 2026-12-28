@@ -97,8 +97,10 @@ def tutor(message,groups,tag,history=None,paper_ref="",user=None):
     if gateway and gateway.active(user):
         try:
             return gateway.ask(user,context,turns)
-        except (OSError,ValueError):
+        except (OSError,ValueError) as error:
             if not paper_ref and not use_lesson:
+                if getattr(error,'safe_for_user',False):
+                    raise ValueError(str(error)) from None
                 return dict(text='在线问答暂时不可用，请检查网络或重新连接学衡。')
             return dict(text='【在线服务暂不可用 · 本地复习】'+(paper_ref or lesson['lecture']))
     try:
@@ -141,6 +143,8 @@ def local_tutor(message,groups,tag,lesson,use_lesson=True):
             return dict(text='你好，我是学衡！')
         if not tag and re.search(r'错因|我的错题|这道题|复习计划',message):
             return dict(text='请先选择要复习的知识点，或告诉我你想复习哪张试卷。')
+        if gateway is not None:
+            return dict(text='当前是本地模式。请在学衡普通对话页点「连接在线问答」，粘贴个人连接码后再提问。')
         return dict(text='当前是本地模式，无法回答这类问题。请使用已开启在线问答的校园版。')
     if '练' in message:return dict(text='练习一下：'+groups[tag][0]['q']['title']+' 先不看选项说出理由，再点下方「重做错题」验证。')
     if '计划' in message:return dict(text='今天先复习「'+tag+'」，重做这一组的 '+str(len(groups[tag]))+' 道错题。明天遮住解析再测一次，周末对比两次答题思路。')
