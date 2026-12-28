@@ -70,3 +70,12 @@ gradle -p C:\dev\zhiheng050 :app:assembleDebug
 ```
 
 `assembleDebug` 使用本机默认调试签名，产物通常在 `C:\dev\zhiheng050\app\build\outputs\apk\debug\app-debug.apk`（以构建实际输出为准）。applicationId 仍为 `cn.examlab.app.team`，**调试签名包不能覆盖已安装的正式签名 0.5.0**（签名不一致，强行覆盖只能卸载并清除本机数据）；请安装到独立模拟器或未安装正式版的测试机：`adb install -r <app-debug.apk>`。模拟器内用浏览器先验证 `/health`，再在 App 内复现，并通过 `adb logcat | findstr campus_remote` 查看脱敏错误码与请求标识。正式 release 签名与部署仍由组长负责。
+
+### 真实发信与登录实测（2026-12-28，邮箱本人授权）
+
+- 对授权校园邮箱发起的 `/code` 请求均返回 HTTP 200 `{}`，耗时约 1.9s、2.3s；其中一个邮箱确认实际收到验证码，证明 QQ SMTP 到校园邮箱的收件链路可用（不代表所有邮件网关、垃圾邮件策略与移动网络均无差异）。
+- 使用收到的验证码首次 `POST /login`：HTTP 200，返回会话且 `needsPassword=true`，耗时约 0.59s。
+- 同一验证码立即再次 `POST /login`：HTTP 400 `{"error":"验证码错误或已失效"}`，验证码一次性使用生效，耗时约 0.41s。
+- 首次设置密码、错误密码拒绝与密码登录由 `campus/test.mjs` 自动化覆盖；真机 UI 上的首次设密与再次登录待在 App/模拟器补充截图。
+- 5 分钟过期与连续错误次数锁定未做破坏性实测，避免额外发信与触发锁定；其逻辑由服务端 SQL 条件和自动化测试覆盖。
+- 记录中不包含邮箱地址、验证码、会话令牌或任何 SMTP/模型密钥。
