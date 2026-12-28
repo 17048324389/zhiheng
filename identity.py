@@ -11,12 +11,36 @@ recent=[]
 # 独立主键不属于校园邮箱空间，修改用户名后保留管理记录。
 ADMIN_ID='@administrator'
 admin_failures=[]
+password_attempts=[]
 
 def hash_password(password):
     require(6<=len(password)<=128,'管理员密码需为 6 到 128 位')
     salt=secrets.token_bytes(16)
     digest=hashlib.pbkdf2_hmac('sha256',password.encode(),salt,600000)
     return f'pbkdf2_sha256:600000:{salt.hex()}:{digest.hex()}'
+
+def matches_password(record,password):
+    if not isinstance(password,str) or not 6<=len(password)<=128:return False
+    try:
+        kind,cost,salt,digest=record.split(':')
+        if kind!='pbkdf2_sha256' or cost!='600000':return False
+        computed=hashlib.pbkdf2_hmac('sha256',password.encode(),bytes.fromhex(salt),600000)
+        return secrets.compare_digest(computed.hex(),digest)
+    except (ValueError,AttributeError):
+        return False
+
+def check_password(email,record,password):
+    now=time.monotonic()
+    with lock:
+        password_attempts[:]=[(u,t) for u,t in password_attempts if t>now-60]
+        require(len(password_attempts)<60 and sum(u==email for u,_ in password_attempts)<5,
+                '密码尝试过于频繁，请稍后重试或使用邮箱验证码')
+        password_attempts.append((email,now))
+    # 不存在账号也执行同样的口令校验。
+    valid=matches_password(record or ('pbkdf2_sha256:600000:'+'0'*32+':'+'0'*64),password)
+    require(record and valid,'邮箱或密码错误，首次使用请通过邮箱验证码登录')
+    with lock:
+        password_attempts[:]=[(u,t) for u,t in password_attempts if u!=email]
 
 def verify_admin(username,password):
     account=os.getenv('ADMIN_USERNAME','').strip()
@@ -27,15 +51,7 @@ def verify_admin(username,password):
         now=time.monotonic()
         admin_failures[:]=[t for t in admin_failures if t>now-60]
         require(len(admin_failures)<5,'尝试过于频繁，请稍后再试')
-        valid=False
-        if isinstance(password,str) and 6<=len(password)<=128 and username==account:
-            try:
-                kind,cost,salt,digest=record.split(':')
-                if kind=='pbkdf2_sha256' and cost=='600000':
-                    computed=hashlib.pbkdf2_hmac('sha256',password.encode(),bytes.fromhex(salt),int(cost))
-                    valid=secrets.compare_digest(bytes.fromhex(digest),computed)
-            except ValueError:
-                pass
+        valid=username==account and matches_password(record,password)
         if not valid:
             admin_failures.append(now)
             raise ValueError('管理员账号或密码错误')
@@ -47,7 +63,7 @@ def require(test,message='当前身份无权执行此操作'):
 def normalize(raw):
     address=str(raw).strip().lower()
     require(re.fullmatch(r'[a-z0-9][a-z0-9._+-]{0,63}@dlmu\.edu\.cn',address) and '..' not in address and '.@' not in address,'仅支持 @dlmu.edu.cn 校园邮箱')
-    if DEMO: require(address in SAMPLES,'演示库仅支持下方三个示例邮箱')
+    if DEMO: require(address in SAMPLES,'演示版不发邮件，请选择示例账号。真实邮箱请使用校园版。')
     return address
 
 def teacher_emails():

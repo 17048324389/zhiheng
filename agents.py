@@ -51,9 +51,13 @@ def ready():
     return dict(chat=bool(config('CHAT_KEY') and config('CHAT_MODEL')),
                 video=bool(config('ARK_KEY') and config('SEEDANCE_MODEL')))
 
-def chat(prompt):
+def chat(prompt,turns=(),system=None):
+    messages=[dict(role='system',content=system)] if system else []
+    for question,answer in turns:
+        messages.extend([dict(role='user',content=question),dict(role='assistant',content=answer)])
+    messages.append(dict(role='user',content=prompt))
     res = remote(config('CHAT_URL') or 'https://ark.cn-beijing.volces.com/api/v3/chat/completions',
-        config('CHAT_KEY'),dict(model=config('CHAT_MODEL'),messages=[dict(role='user',content=prompt)]))
+        config('CHAT_KEY'),dict(model=config('CHAT_MODEL'),messages=messages))
     try:
         content = res['choices'][0]['message']['content']
     except (KeyError, IndexError, TypeError):

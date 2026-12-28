@@ -1,0 +1,12 @@
+CREATE TABLE IF NOT EXISTS people(email TEXT PRIMARY KEY,role TEXT,name TEXT,grade TEXT,enabled INTEGER DEFAULT 1,pw TEXT);
+CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,email TEXT,expires INTEGER);
+CREATE INDEX IF NOT EXISTS byuser ON sessions(email);
+CREATE TABLE IF NOT EXISTS otp(email TEXT PRIMARY KEY,hash TEXT,stamp INTEGER,tries INTEGER);
+CREATE TABLE IF NOT EXISTS limits(k TEXT PRIMARY KEY,n INTEGER);
+CREATE TABLE IF NOT EXISTS notices(id INTEGER PRIMARY KEY,user TEXT,kind TEXT,body TEXT,stamp TEXT DEFAULT(datetime('now','+8 hours')),seen INTEGER DEFAULT 0,event TEXT,UNIQUE(user,event));
+CREATE TABLE IF NOT EXISTS papers(id INTEGER PRIMARY KEY,title TEXT,qs TEXT,owner TEXT,grade TEXT,start INTEGER,active INTEGER DEFAULT 1,end_at INTEGER);
+CREATE TABLE IF NOT EXISTS attempts(paper INTEGER,user TEXT,answers TEXT,revision INTEGER,score INTEGER,stamp TEXT,PRIMARY KEY(paper,user));
+CREATE INDEX IF NOT EXISTS bystudent ON attempts(user,stamp);
+CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY,author TEXT,message TEXT,stamp TEXT DEFAULT(datetime('now','+8 hours')),reply TEXT,replytime TEXT);
+CREATE TABLE IF NOT EXISTS practice(user TEXT,tag TEXT,attempts INTEGER,correct INTEGER,PRIMARY KEY(user,tag));
+CREATE TABLE IF NOT EXISTS resources(user TEXT,tag TEXT,lesson TEXT,task TEXT,PRIMARY KEY(user,tag));

@@ -44,7 +44,11 @@ def sign(who):
     c=session()
     assert c('code',email=email)=={}
     c('code',bad=True,email=email)
-    c('login',email=email,code=inbox[email],role='admin')
+    first=c('login',email=email,code=inbox[email],role='admin')
+    if first['needsPassword']:
+        assert c('state')['needsPassword']
+        c('wall',bad=True)
+        c('set-password',password='test-only-'+who)
     session()('login',bad=True,email=email,code=inbox[email])
     return c
 
@@ -133,6 +137,8 @@ def check_exam(a,t,s,b):
     for who in (s,t):who('reply',bad=True,id=post,message='明天')
     a('reply',id=post,message='明天')
     assert s('wall')['posts'][0]['reply']=='明天'
+    assert s('inbox')['items'][0]['kind']=='回音壁有新回复'
+    assert not any(n['kind']=='回音壁有新回复' for n in t('inbox')['items'])
 
 def run():
     with tempfile.TemporaryDirectory() as td,patch('identity.smtplib.SMTP_SSL',SMTP),patch('agents.remote',fake_api):
@@ -155,6 +161,13 @@ def run():
             assert s('state')['role']=='student' and s('state')['grade']=='待分班'
             assert t('state')['role']=='teacher'
             assert all('setup' not in client('state') for client in (t,s))
+            for user,role in [('one','student'),('t','teacher')]:
+                address=user+identity.SUFFIX
+                login=session()
+                login('password-login',bad=True,email=address,password='wrong-pass')
+                assert not login('password-login',email=address,password='test-only-'+user)['needsPassword']
+                login('set-password',bad=True,password='replace-me')
+                assert login('state')['role']==role
             check_input(a,t)
             for who,grade in [('one','A'),('two','B')]:a('assign',id=who+identity.SUFFIX,grade=grade)
             check_exam(a,t,s,b)
@@ -171,6 +184,8 @@ def run():
             assert s('practice',tag=tag,ai=True)['qs'][0]['tag']==tag
             assert s('video',tag=tag,confirmed=True)['status']=='submitted'
             assert s('video',tag=tag)['status']=='succeeded'
+            assert s('video',tag=tag)['status']=='succeeded'
+            assert sum(n['kind']=='视频已生成' for n in s('inbox')['items'])==1
             assert s('tutor',tag=tag,message='讲解')['text']=='数字人模拟'
             assert t('generate',topic='根据场景出题',n=1)['qs'][0]['title']==QUESTIONS[2]['title']
             b('lesson',tag=tag,bad=True)
