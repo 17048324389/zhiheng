@@ -1,8 +1,9 @@
-import {material,generate,video} from './services.mjs'
+import {material,generate,video,assistant} from './services.mjs'
 const parse=JSON.parse, dump=JSON.stringify
 export async function route(c){
  const {check,stmt,db,run,one,all,now,u,op,d,me,classes,teachers,env,ctx,limit,sid}=c
  const role=me.role,student=role==='student',teacher=role==='teacher',admin=role==='admin'
+ if(op==='assistant')return assistant(c)
  if(op==='mail-check'){
   check(admin)
   try{await (await import('./mail.mjs')).send(env,null);return {ready:true}}

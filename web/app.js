@@ -253,11 +253,11 @@ function showError(msg,retryFn,tab=active){
   else root.innerHTML=`<div class="page">${body}</div>`
 }
 // 统一角色路由分发：学生(5 tab)、教师(4 tab)、管理员(4 tab)
-async function go(i){
+async function go(i,reuseState=false){
   if(inPaper){location.href='examapp://home/'+i;return}
   training=null
   try{
-    await refresh()
+    if(!reuseState&&!(role==='admin'&&S&&(i===0||i===1||i===2||i===3)))await refresh()
     if(!i)return hall()
     if(role=='student'){
       if(i==4)return profile()
@@ -422,7 +422,7 @@ function profile(){
   ${btn(svg('clock')+' 考试时间安排 <b>›</b>','schedule()','menu')+btn(svg('wall')+' 回音壁 <b>›</b>','wall()','menu')+btn('退出登录','logout()','wide bad')}</div>`,role=='student'?4:3)
 }
 async function rename(el){
-  const run=async()=>{await api('profile',{name:$('nickname').value});toast('姓名已更新');await go(active)}
+  const run=async()=>{await api('profile',{name:$('nickname').value});toast('姓名已更新');await refresh();await go(active,true)}
   return el?busy(el,run,'保存中…'):run()
 }
 function schedule(){
@@ -432,8 +432,11 @@ function schedule(){
   startCountdownTimer(timers,()=>schedule())
 }
 async function wall(){
+  if(role==='admin')frame('<div class="narrow stack"><h1>回音壁</h1><p role="status">正在加载留言…</p></div>',2)
+  const loadingPage=role==='admin'?root.querySelector('.page'):null
   try{
     const {posts}=await api('wall')
+    if(loadingPage&&!loadingPage.isConnected)return
     frame(`<div class="narrow stack"><h1>回音壁</h1><p class="muted">对全平台公开 · 仅管理员可回复，请勿填写隐私信息</p>
     <div class="card"><textarea id="message" maxlength="500" placeholder="分享建议或反馈使用问题…"></textarea>${btn('发布反馈','sendPost(this)')}</div>
     ${posts.length?posts.map(p=>`<article class="card"><div class="between wrap"><b>${esc(p.name)} · ${roles[p.role]||esc(p.role)}</b><small>${esc(p.stamp)}</small></div>
@@ -441,6 +444,7 @@ async function wall(){
     ${role=='admin'?`<details><summary>${p.reply?'编辑回复':'回复'}</summary><textarea id="reply${p.id}" maxlength="600">${esc(p.reply||'')}</textarea>${btn('提交回复','sendPost(this,'+p.id+')')}</details>`:''}</article>`).join(''):empty('暂无留言，欢迎发布第一条反馈。')}</div>`,role=='admin'?2:role=='student'?4:3)
   }catch(e){
     if(e.message==='请重新登录')return
+    if(loadingPage&&!loadingPage.isConnected)return
     showError(e.message||'加载回音壁失败','wall()',role=='admin'?2:role=='student'?4:3)
   }
 }
@@ -457,7 +461,8 @@ function accounts(){
 async function userAction(i,grade,el){
   const run=async()=>{
     await api(grade?'assign':'toggle',{id:S.users[i].email,grade})
-    await go(1)
+    await refresh()
+    if(active===1)accounts()
   }
   return el?busy(el,run,'处理中…'):run()
 }
@@ -478,6 +483,6 @@ async function boot(){
   if(native&&params.has('login')){location.href='examapp://workspace';return}
   S=s;role=S.role;syncClock(S)
   if(inPaper)return openPaper(+params.get('paper'),true)
-  await go(+params.get('tab')||0)
+  await go(+params.get('tab')||0,true)
 }
 window.addEventListener('DOMContentLoaded',boot)

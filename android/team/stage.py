@@ -84,6 +84,11 @@ host=parsed.hostname or ''
 valid_host=bool(re.fullmatch(r'(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}',host))
 assert parsed.scheme=='https' and valid_host and parsed.path in ('','/') and not parsed.query and not parsed.fragment, 'CAMPUS_ENDPOINT 必须是合法的 https 域名（如 https://<name>.workers.dev 或已配置的自定义受信域名），不能是 http、IP 或带路径参数'
 patch(py/'campus_host.py','CAMPUS_ENDPOINT',endpoint)
+if os.getenv('ZH_PC_CERT'):
+    cert=Path(os.environ['ZH_PC_CERT']).read_text('ascii')
+    assert cert.startswith('-----BEGIN CERTIFICATE-----') and 'PRIVATE' not in cert
+    patch(py/'campus_host.py',"PC_CERT=''","PC_CERT="+repr(cert))
+    patch(web/'app.js','if(typeof classroom===', 'campusSwitch();if(typeof classroom===')
 patch(web/'app.js','验证码登录</button>','注册 / 验证码</button>')
 patch(web/'app.js','</div></form></div>`','</div><button type="button" id="localEntry" class="link wide" onclick="deviceLogin()">本机练习 · 离线注册与登录</button></form></div>`')
 with (web/'app.js').open('a',encoding='utf8') as f:f.write('\n'+(here/'device.js').read_text('utf8'))

@@ -94,7 +94,14 @@ function listenNow(){
    if(!current())return
    field.value=(prefix+Array.from(e.results,r=>r[0].transcript).join('')).slice(0,500)
    autoSizePrompt(field)
-   if(e.results[e.results.length-1].isFinal&&field.value.trim())ask($('askBtn'))
+   if(e.results[e.results.length-1].isFinal){
+    cancelMic()
+    if(/<unk>/i.test(field.value)){
+     field.value=field.value.replace(/<unk>/gi,'').trim()
+     autoSizePrompt(field)
+     setSpeechUI(false,'有一段语音未识别，请检查文字后发送。')
+    }else if(field.value.trim())ask($('askBtn'))
+   }
   }
   rec.onerror=e=>{
    if(!current())return

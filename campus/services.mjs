@@ -71,3 +71,44 @@ export async function video(c,{task,tag},script,confirmed){
   return {status:'submitted'}
  }catch(e){if(e.safe)throw e;return {status:'unknown',code:'VIDEO_CREATE_UNKNOWN'}}
 }
+
+export async function assistant({env,check,u,limit,d}){
+ check(env.CHAT_KEY&&env.CHAT_MODEL,'通用问答尚未配置')
+ check(typeof d.message==='string'&&d.message.trim()&&d.message.length<=500,'请输入 1 至 500 字')
+ await limit('assistant:'+u,20,600)
+ const messages=[{role:'system',content:'你是知衡的语音助手学衡。回答通用问题，优先用简洁中文方便朗读。解释英文词汇、编程术语和常见拼写错误是正常任务。遇到可能的拼写错误，说明你的推测再回答。没有传入试卷或个人资料。你没有实时搜索能力，不知道就说明。只有应用实际执行时才能声称执行了操作。'}]
+ for(const turn of (Array.isArray(d.history)?d.history.slice(-6):[])){
+  if(!Array.isArray(turn)||typeof turn[0]!=='string'||typeof turn[1]!=='string')continue
+  if(/错题|错因|组卷|复盘|知识点重练|第.{1,3}题/.test(turn[0]))continue
+  if(genericRefusal(turn[1]))continue
+  messages.push({role:'user',content:turn[0].slice(0,500)},{role:'assistant',content:turn[1].slice(0,1200)})
+ }
+ messages.push({role:'user',content:d.message})
+ const requestId=crypto.randomUUID().slice(0,8)
+ const endpoint='https://api.siliconflow.cn/v1/chat/completions'
+ let failure='upstream'
+ for(let attempt=0;attempt<2;attempt++){
+  const controller=new AbortController()
+  const deadline=setTimeout(()=>controller.abort(),18000)
+  try{
+   const context=attempt?[messages[0],messages.at(-1)]:messages
+   const response=await fetch(endpoint,{method:'POST',redirect:'manual',signal:controller.signal,headers:{Authorization:'Bearer '+env.CHAT_KEY.trim(),'Content-Type':'application/json'},body:JSON.stringify({model:env.CHAT_MODEL.trim(),messages:context,max_tokens:700,temperature:0.3})})
+   if(!response.ok){
+    failure=response.status===429?'busy':'upstream_'+response.status
+    if([401,402,403].includes(response.status))break
+   }else{
+    const answer=(await response.json()).choices?.[0]?.message?.content
+    if(typeof answer==='string'&&answer.trim()){
+     if(!genericRefusal(answer)||attempt)return {text:answer.trim()}
+     failure='generic_refusal'
+    }else failure='empty'
+   }
+  }catch(error){failure=controller.signal.aborted?'timeout':'connection'}
+  finally{clearTimeout(deadline)}
+ }
+ check(false,(failure==='busy'?'问答请求较多，请稍后重试。':'通用问答暂未取得回复，请稍后重试。')+' 错误编号 '+requestId,{code:failure,requestId})
+}
+
+function genericRefusal(text){
+ return /^(?:对不起|抱歉)[，,。\s]*(?:我)?(?:不能|无法|不能够)回答(?:这个|该)问题[。！.!\s]*$/.test(text.trim())
+}

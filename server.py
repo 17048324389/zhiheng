@@ -245,6 +245,9 @@ class Handler(BaseHTTPRequestHandler):
             with closing(sqlite3.connect(DB,timeout=12)) as db, db:
                 db.row_factory=sqlite3.Row
                 result=self.route(db,self.path[1:],data)
+            if isinstance(result,dict) and result.get('requestId') and result.get('error'):
+                status=result.get('status')
+                return self.reply(result,code=status if isinstance(status,int) and 400<=status<=599 else 502)
             self.reply(result)
         except exam.ExamError as e:
             self.reply(e.response,code=400)

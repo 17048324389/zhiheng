@@ -1314,7 +1314,7 @@ function assistantPage(reloadStore=true){
  const tag=s?.tag||''
  const selected=S.papers.find(p=>p.result&&p.id===s.paper)
  const topicIdx=tag?groups.findIndex(g=>g.tag===tag):-1
- const mode='错题复习'
+ const mode='学习助手'
  const welcome='可以总结错题、按知识点重练，或说“打开考试大厅”。'
  const starterItems=selected?[
   ['总结本卷错题','帮我总结这套卷子的错题'],['重组练习卷','用这套卷子的错题重组一套卷子'],['复习计划','请根据本卷错题制定复习计划']
@@ -1358,7 +1358,7 @@ function assistantPage(reloadStore=true){
    <div class="composer">
     <div id="askChips" class="row wrap">${['讲讲错因','复习计划','给我练习'].map((v,i)=>btn(v,'ask(this,'+i+')','chip')).join('')}</div>
     <div class="composer-box">
-     <textarea rows="1" aria-label="向学衡提问" id="prompt" maxlength="500" placeholder="说出复习指令…" oninput="autoSizePrompt(this)" onkeydown="if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();ask($('askBtn'))}"></textarea>
+     <textarea rows="1" aria-label="向学衡提问" id="prompt" maxlength="500" placeholder="问学衡，或输入复习指令…" oninput="autoSizePrompt(this)" onkeydown="if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();ask($('askBtn'))}"></textarea>
      <div class="composer-actions">
       <button type="button" id="mic" aria-label="语音输入" onclick="listenNow()">${hubIcon('mic')}</button>
       <button id="stopBtn" type="button" class="stop-btn" hidden onclick="stopTutorRequest()">停止生成</button>

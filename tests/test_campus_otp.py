@@ -52,7 +52,7 @@ class CampusRemoteTest(unittest.TestCase):
 
     def test_success_returns_json_and_request_id(self):
         def handler(req, timeout):
-            self.assertEqual(timeout, 25)
+            self.assertEqual(timeout, 40)
             self.assertTrue(req.get_header('X-request-id'))
             return FakeResponse(b'{"ok":true}')
 

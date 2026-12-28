@@ -16,9 +16,21 @@ async function handle(req,env,ctx){
  check(req.method==='POST' && req.headers.get('content-type')?.startsWith('application/json') && +req.headers.get('content-length')<=500000)
  const d=await req.json()
  check(d&&typeof d==='object'&&!Array.isArray(d))
+ const demoTeacher='zhiheng-stage-teacher@dlmu.edu.cn'
+ const demoStudent='zhiheng-stage-student@dlmu.edu.cn'
+ const demoEmail=[demoTeacher,demoStudent].includes(String(d.email).trim().toLowerCase())
+ const demoLogin=demoEmail&&op==='password-login'||op==='admin-login'&&d.username==='zhiheng-stage-admin'
+ const demoSession=(req.headers.get('authorization')||'').startsWith('Bearer stage.')
+ const demo=demoLogin||demoSession&&!['code','login','password-login','admin-login'].includes(op)
+ check(!demoEmail||op!=='code'&&op!=='login','答辩账号请使用密码登录')
+ if(demo){
+  check(env.DEMO_DB&&env.DEMO_AUTH,'答辩环境尚未配置')
+  const credentials=JSON.parse(env.DEMO_AUTH)
+  env={...env,DB:env.DEMO_DB,PEPPER:credentials.pepper,ADMIN_USERNAME:'zhiheng-stage-admin',ADMIN_HASH:credentials.admin,TEACHER_EMAILS:demoTeacher,CLASS_NAMES:'答辩班'}
+ }
  const db=env.DB, stmt=(s,...p)=>db.prepare(s).bind(...p),one=(...x)=>stmt(...x).first(),all=async(...x)=>(await stmt(...x).all()).results,run=async(...x)=>(await stmt(...x).run()).meta.changes
  const now=Math.floor(Date.now()/1000),sid=await digest(req.headers.get('authorization')||'')
- const teachers=env.TEACHER_EMAILS.split(',').map(x=>x.trim().toLowerCase()),classes=env.CLASS_NAMES.split(',').map(x=>x.trim()).filter(Boolean)
+ const teachers=(env.TEACHER_EMAILS||'').split(',').map(x=>x.trim().toLowerCase()),classes=(env.CLASS_NAMES||'').split(',').map(x=>x.trim()).filter(Boolean)
  const limit=async (key,n,seconds)=>{
   const slot=Math.floor(now/seconds)
   const r=await one('INSERT INTO limits(k,n) VALUES(?,1) ON CONFLICT(k) DO UPDATE SET n=n+1 RETURNING n',slot+':'+key)
@@ -53,7 +65,7 @@ async function handle(req,env,ctx){
   const role=admin?'admin':teachers.includes(u)?'teacher':'student'
   const me=await one("INSERT INTO people(email,role,name,grade) VALUES(?,?,?,?) ON CONFLICT(email) DO UPDATE SET role=excluded.role RETURNING enabled,pw",u,role,admin?'管理员':u.split('@')[0].slice(0,20),role==='student'?'待分班':'')
   check(me.enabled,'账号已停用')
-  const token=random()
+  const token=(demo?'stage.':'')+random()
   await db.batch([stmt('DELETE FROM sessions WHERE id=? OR expires<=?',sid,now),stmt("INSERT INTO notices(user,kind,body) SELECT ?,'安全提醒','其他设备仍有登录会话。如非本人操作，请退出其他会话。' WHERE EXISTS(SELECT 1 FROM sessions WHERE email=?)",u,u),stmt("INSERT INTO notices(user,kind,body) VALUES(?,'登录成功','Android · 已登录知衡')",u),stmt('INSERT INTO sessions VALUES(?,?,?)',await digest('Bearer '+token),u,now+28800),stmt('DELETE FROM otp WHERE stamp<?',now-300)])
   return {token,user:u,needsPassword:!admin&&!me.pw}
  }
@@ -69,4 +81,4 @@ async function handle(req,env,ctx){
  }
  return route({check,stmt,db,run,one,all,now,u,op,d,me,classes,teachers,env,ctx,limit,sid})
 }
-export default {async fetch(r,e,c){try{return json(await handle(r,e,c))}catch(err){return json(err.safe||{error:'校园服务暂时不可用，请重试'},err.safe?400:503)}}}
+export default {async fetch(r,e,c){try{return json(await handle(r,e,c))}catch(err){if(!err.safe)console.error('Campus handler failure',new URL(r.url).pathname,String(err.message||err).replace(/[\w.+-]+@[\w.-]+/g,'[email]'));return json(err.safe||{error:'校园服务暂时不可用，请重试'},err.safe?400:503)}}}

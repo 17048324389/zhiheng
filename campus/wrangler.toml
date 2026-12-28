@@ -9,3 +9,8 @@ enabled = false
 binding = "DB"
 database_name = "zhiheng-campus-050"
 database_id = "c1f87a43-e97b-4b14-8362-9832bf198d4f"
+
+[[d1_databases]]
+binding = "DEMO_DB"
+database_name = "zhiheng-classroom-demo"
+database_id = "be57fd47-3f58-4a3f-b740-a1446e626051"
