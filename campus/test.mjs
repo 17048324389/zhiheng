@@ -70,4 +70,31 @@ assert.equal((await call(s,'wall')).posts[0].reply,'回复')
 assert((await call(s,'inbox')).unread>0)
 await call(a,'toggle',{id:'s@dlmu.edu.cn'})
 assert((await call(s,'state')).login)
+// /code 发码链路：邮箱后缀校验、成功落库、发信失败回滚、60 秒内禁止重发。
+// 通过 env.sendMail 注入模拟发信，不连接真实 SMTP、不发送真实邮件。
+const codeRequest=async(email,sendMail)=>{
+ const res=await worker.fetch(new Request('https://local/code',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email})}),{...env,sendMail},{})
+ return {status:res.status,body:await res.json()}
+}
+const otpCount=async email=>Number((await DB.prepare('SELECT COUNT(*) n FROM otp WHERE email=?').bind(email).first()).n)
+const mailed=[]
+const first=await codeRequest('2024otp01@dlmu.edu.cn',async(e,to,code)=>{mailed.push({to,code})})
+assert.equal(first.status,200,'合法邮箱发码应返回 200')
+assert.deepEqual(first.body,{})
+assert.equal(mailed.length,1)
+assert.match(mailed[0].code,/^\d{6}$/)
+assert.equal(await otpCount('2024otp01@dlmu.edu.cn'),1)
+const invalid=await codeRequest('bad@example.org',async()=>{throw new Error('invalid email must not send')})
+assert.equal(invalid.status,400)
+assert.match(invalid.body.error,/dlmu\.edu\.cn/)
+assert.equal(mailed.length,1,'非法邮箱不得触发发信')
+const failed=await codeRequest('2024otp02@dlmu.edu.cn',async()=>{throw new Error('smtp unavailable')})
+assert.equal(failed.status,400)
+assert.match(failed.body.error,/发件邮箱暂时无法投递/)
+assert.equal(await otpCount('2024otp02@dlmu.edu.cn'),0,'发信失败应回滚验证码记录')
+const resend=await codeRequest('2024otp01@dlmu.edu.cn',async()=>{throw new Error('cooldown must not send')})
+assert.equal(resend.status,400)
+assert.match(resend.body.error,/60 秒/)
+assert.equal(mailed.length,1,'60 秒重发限制内不得再次发信')
+count+=4
 console.log('PASS',count,'requests')

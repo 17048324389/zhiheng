@@ -35,7 +35,7 @@ async function handle(req,env,ctx){
    let v;do{v=crypto.getRandomValues(new Uint32Array(1))[0]}while(v>=4294000000)
    const code=String(v%1000000).padStart(6,'0'),h=await digest(env.PEPPER+u+code)
    check(await run('INSERT INTO otp VALUES(?,?,?,0) ON CONFLICT(email) DO UPDATE SET hash=excluded.hash,stamp=excluded.stamp,tries=0 WHERE stamp<=?',u,h,now,now-60),'请间隔 60 秒后再获取验证码')
-   try{await send(env,u,code)}catch{await run('DELETE FROM otp WHERE email=? AND hash=?',u,h);check(false,'发件邮箱暂时无法投递，请稍后重试')}
+   try{await (env.sendMail||send)(env,u,code)}catch{await run('DELETE FROM otp WHERE email=? AND hash=?',u,h);check(false,'发件邮箱暂时无法投递，请稍后重试')}
    return {}
   }
   if(op==='login'){

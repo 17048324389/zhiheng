@@ -77,8 +77,12 @@ patch(workspace,'    protected void onDestroy() {','''    protected void onPause
         if (voice != null) voice.close();''')
 patch(web/'app.js','使用真实邮箱？请在电脑上停止体验版，再打开「启动知衡校园版.cmd」。','数据仅保存在本机。可在「我的」退出后切换身份。')
 import os,re
-endpoint=os.environ.get('CAMPUS_ENDPOINT','')
-assert re.fullmatch('https://[a-z0-9.-]+[.]workers[.]dev',endpoint)
+from urllib.parse import urlparse
+endpoint=os.environ.get('CAMPUS_ENDPOINT','').strip().rstrip('/')
+parsed=urlparse(endpoint)
+host=parsed.hostname or ''
+valid_host=bool(re.fullmatch(r'(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}',host))
+assert parsed.scheme=='https' and valid_host and parsed.path in ('','/') and not parsed.query and not parsed.fragment, 'CAMPUS_ENDPOINT 必须是合法的 https 域名（如 https://<name>.workers.dev 或已配置的自定义受信域名），不能是 http、IP 或带路径参数'
 patch(py/'campus_host.py','CAMPUS_ENDPOINT',endpoint)
 patch(web/'app.js','验证码登录</button>','注册 / 验证码</button>')
 patch(web/'app.js','</div></form></div>`','</div><button type="button" id="localEntry" class="link wide" onclick="deviceLogin()">本机练习 · 离线注册与登录</button></form></div>`')
