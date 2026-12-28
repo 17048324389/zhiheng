@@ -6,7 +6,7 @@ export function mount(host){
  const canvas=document.createElement('canvas')
  let renderer
  try{
-  renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true,powerPreference:'low-power'})
+  renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:!matchMedia('(pointer: coarse)').matches,powerPreference:'low-power'})
  }catch{
   host.dataset.ready='unavailable'
   host.textContent='当前设备暂不支持 3D，可继续文字对话。'
@@ -135,7 +135,8 @@ export function mount(host){
   const w=host.clientWidth,h=host.clientHeight
   if(!w||!h)return
   try{
-   renderer.setPixelRatio(Math.min(devicePixelRatio||1,maxPixelRatio()))
+   const mobile=matchMedia('(pointer: coarse)').matches
+   renderer.setPixelRatio(Math.min(devicePixelRatio||1,maxPixelRatio(),mobile?Math.sqrt(150000/(w*h)):2))
    renderer.setSize(w,h,false)
    const half=Math.max(1.36,1.7*w/h)
    camera.left=-half;camera.right=half
@@ -177,7 +178,7 @@ export function mount(host){
   if(!canvas.isConnected){destroy();return}
   frame=requestAnimationFrame(render)
   if(document.hidden||!visible||!host.clientWidth||!host.clientHeight||host.closest('.folded'))return
-  if(ms-last<(reduce.matches?110:32))return
+  if(ms-last<(reduce.matches?110:host.closest('.voice-mode')?67:32))return
   last=ms
   const t=ms*.001,think=host.classList.contains('actor-thinking'),talk=host.classList.contains('talk')
   const wave=Math.max(0,1-(t-greet)/1.35),idle=reduce.matches?0:1

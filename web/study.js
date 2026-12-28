@@ -10,6 +10,7 @@ const formatAnswerLetter=ans=>isValidAns(ans)?letters[ans]:'未作答'
 const formatOptionText=(q,ans)=>isValidAns(ans)?(q?.options?.[ans]??'未作答'):'未作答'
 
 const VIDEO_STATUS={
+ idle:['暂无已提交任务','badge-info'],
  creating:['正在创建视频任务，请稍候查询','badge-info'],
  unknown:['创建结果不确定，禁止重复提交','badge-err'],
  submitted:['已提交','badge-info'],
@@ -951,7 +952,7 @@ async function movie(el){
    resource.hasTask=true;resource.taskStatus='unknown'
   }else if(r.status==='creating'){
    resource.hasTask=true
-  }else if(['failed','expired','cancelled','canceled'].includes(r.status)){
+  }else if(['idle','failed','expired','cancelled','canceled'].includes(r.status)){
    resource.hasTask=false
   }else{
    resource.hasTask=true
